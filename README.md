@@ -29,6 +29,7 @@ update both inventories.
 <!-- rules:start -->
 | Rule | Purpose | Status |
 | --- | --- | --- |
+| `defercancelctx` | Flags deferred cleanup, abort, rollback, and release calls that reuse a cancelable `context.Context` instead of a detached `context.WithoutCancel(...)` or background context | Stable |
 | `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
 <!-- rules:end -->
 
