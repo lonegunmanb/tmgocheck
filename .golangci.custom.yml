@@ -1,0 +1,13 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - tmgocheck
+
+  settings:
+    custom:
+      tmgocheck:
+        type: module
+        description: Project-specific Go lint rules for sofa, r42, and erya.
+        original-url: github.com/lonegunmanb/tmgocheck

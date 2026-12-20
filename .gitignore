@@ -19,6 +19,10 @@ coverage.xml
 *.coverprofile
 profile.cov
 
+# Locally built checkers
+/bin/
+/tmgocheck
+
 # Dependency directories (remove the comment below to include it)
 # vendor/
 

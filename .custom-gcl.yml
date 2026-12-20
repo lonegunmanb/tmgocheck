@@ -1,0 +1,8 @@
+version: v2.16.0
+
+destination: ./bin
+name: custom-golangci-lint
+
+plugins:
+  - module: github.com/lonegunmanb/tmgocheck
+    path: .
