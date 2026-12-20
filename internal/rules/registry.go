@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"golang.org/x/tools/go/analysis"
 )
@@ -12,6 +13,7 @@ import (
 // registered is deliberately explicit so each new rule is visible in review.
 // Add analyzers from internal/rules/<rule> here in alphabetical order.
 var registered = []*analysis.Analyzer{
+	defercancelctx.Analyzer,
 	dtoomitempty.Analyzer,
 }
 

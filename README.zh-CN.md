@@ -26,6 +26,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 <!-- rules:start -->
 | 规则 | 用途 | 状态 |
 | --- | --- | --- |
+| `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
 <!-- rules:end -->
 
