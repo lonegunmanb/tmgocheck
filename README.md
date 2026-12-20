@@ -1,0 +1,121 @@
+# tmgocheck
+
+[简体中文](README.zh-CN.md)
+
+tmgocheck is a growing collection of project-specific Go lint rules for
+[sofa](https://github.com/lonegunmanb/sofa),
+[r42](https://github.com/lonegunmanb/r42), and
+[erya](https://github.com/lonegunmanb/erya). Its goal is to turn recurring code
+review findings into reliable lint diagnostics and stop avoidable defects as
+early as possible in the software-factory lifecycle.
+
+The project follows the [`go/analysis`](https://pkg.go.dev/golang.org/x/tools/go/analysis)
+contract and is distributed as a golangci-lint
+[module plugin](https://golangci-lint.run/docs/plugins/module-plugins/).
+Each rule is independently testable and registered once for both the plugin and
+the standalone `tmgocheck` command.
+
+## Status
+
+The repository is scaffolded and currently contains no production rules. Rules
+are intentionally added only through reviewed pull requests.
+
+## Rule inventory
+
+Every rule **must** be documented here and in [README.zh-CN.md](README.zh-CN.md)
+as part of the same pull request. The registry test fails a rule PR that does not
+update both inventories.
+
+<!-- rules:start -->
+| Rule | Purpose | Status |
+| --- | --- | --- |
+| _None yet._ | _Rules will be added through reviewed pull requests._ | Planned |
+<!-- rules:end -->
+
+## Repository layout
+
+```text
+.
+├── cmd/tmgocheck/          # Standalone multichecker entry point
+├── internal/rules/         # Central rule registry
+│   └── <rule>/             # One go/analysis rule, tests, and testdata
+├── .github/workflows/      # Required pull-request and main-branch checks
+├── plugin.go               # golangci-lint module-plugin entry point
+├── .custom-gcl.yml         # Local custom golangci-lint build definition
+└── .golangci.custom.yml    # Configuration that enables this plugin
+```
+
+Rules live in separate internal packages and export a conventional `Analyzer`
+variable. `internal/rules/registry.go` explicitly imports and lists analyzers in
+alphabetical order, making registration visible during review.
+
+## Local development
+
+Requirements:
+
+- Go 1.26 or newer
+- golangci-lint v2.16.0 or a compatible later v2 release
+
+```bash
+go mod download
+go test -race ./...
+go vet ./...
+golangci-lint run
+```
+
+Once at least one rule is registered, build the standalone checker with:
+
+```bash
+go build ./cmd/tmgocheck
+./tmgocheck ./...
+```
+
+## Use as a golangci-lint module plugin
+
+Build a custom golangci-lint binary from this checkout:
+
+```bash
+golangci-lint custom
+```
+
+Then run it with the plugin-enabled configuration:
+
+```bash
+./bin/custom-golangci-lint run --config .golangci.custom.yml ./...
+```
+
+For a released version, copy the equivalent plugin declaration into the
+consumer's `.custom-gcl.yml` and replace the local `path` with a `version` tag.
+Consumer repositories should pin a release tag rather than a branch.
+
+## Adding a rule
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before implementing a rule. A rule pull
+request is complete only when it:
+
+1. Adds `internal/rules/<rule>/<rule>.go` with one `go/analysis.Analyzer`.
+2. Adds positive and negative `analysistest` cases under that rule's
+   `testdata/src` directory.
+3. Registers the analyzer in `internal/rules/registry.go` alphabetically.
+4. Adds the rule to the inventories in **both** README files.
+5. Explains the recurring review failure, gives an actionable diagnostic, and
+   avoids AST mutation.
+6. Passes all CI checks.
+
+The design follows the official
+[golangci-lint new-linter guidance](https://golangci-lint.run/docs/contributing/new-linters/)
+and borrows proven conventions from
+[Staticcheck](https://github.com/dominikh/go-tools/tree/master/staticcheck),
+[go-critic](https://github.com/go-critic/go-critic/tree/master/checkers), and the
+[official module-plugin example](https://github.com/golangci/example-plugin-module-linter).
+
+## Project integration
+
+The rules target common review concerns in the software-factory development of
+sofa, r42, erya, and related projects. A rule should solve a demonstrated,
+repeatable problem rather than encode a personal style preference without
+project evidence.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,113 @@
+# tmgocheck
+
+[English](README.md)
+
+tmgocheck 是一组持续扩展的 Go 项目定制 lint 规则，服务于
+[sofa](https://github.com/lonegunmanb/sofa)、
+[r42](https://github.com/lonegunmanb/r42) 和
+[erya](https://github.com/lonegunmanb/erya)。项目目标是把软件工厂开发过程中
+反复出现的代码审查问题转换为稳定的 lint 诊断，尽可能在 lint 阶段提前阻止可避免的错误。
+
+项目遵循
+[`go/analysis`](https://pkg.go.dev/golang.org/x/tools/go/analysis) 接口，并以
+golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugins/)
+的方式分发。每条规则都可以独立测试，并通过同一个注册表同时提供给插件和
+独立 `tmgocheck` 命令。
+
+## 当前状态
+
+仓库已经完成初始脚手架，目前还没有生产环境规则。后续规则只通过经过审查的 pull request
+加入。
+
+## 规则清单
+
+每条新增规则 **必须** 在同一个 pull request 中同时更新本文件和
+[README.md](README.md)。如果规则 PR 没有更新两个清单，注册表测试会失败。
+
+<!-- rules:start -->
+| 规则 | 用途 | 状态 |
+| --- | --- | --- |
+| _暂时为空_ | _后续规则通过经过审查的 pull request 添加。_ | 计划中 |
+<!-- rules:end -->
+
+## 仓库结构
+
+```text
+.
+├── cmd/tmgocheck/          # 独立 multichecker 命令入口
+├── internal/rules/         # 中央规则注册表
+│   └── <rule>/             # 单条 go/analysis 规则、测试和 testdata
+├── .github/workflows/      # pull request 和 main 分支必需检查
+├── plugin.go               # golangci-lint 模块插件入口
+├── .custom-gcl.yml         # 本地构建自定义 golangci-lint 的定义
+└── .golangci.custom.yml    # 启用本插件的配置
+```
+
+每条规则位于独立 internal package 中，按惯例导出 `Analyzer`。在
+`internal/rules/registry.go` 中显式导入并按字母顺序注册，使每次注册变更在审查时清晰可见。
+
+## 本地开发
+
+环境要求：
+
+- Go 1.26 或更高版本
+- golangci-lint v2.16.0 或兼容的后续 v2 版本
+
+```bash
+go mod download
+go test -race ./...
+go vet ./...
+golangci-lint run
+```
+
+至少注册一条规则后，可以构建独立检查器：
+
+```bash
+go build ./cmd/tmgocheck
+./tmgocheck ./...
+```
+
+## 作为 golangci-lint 模块插件使用
+
+从当前仓库构建自定义 golangci-lint：
+
+```bash
+golangci-lint custom
+```
+
+使用启用插件的配置运行：
+
+```bash
+./bin/custom-golangci-lint run --config .golangci.custom.yml ./...
+```
+
+使用正式发布版本时，应在消费方的 `.custom-gcl.yml` 中保留等价插件声明，并将本地
+`path` 替换为 `version` tag。消费方应固定正式版本，避免直接跟踪分支。
+
+## 添加规则
+
+实现规则前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。一个规则 pull request 只有在满足
+以下条件后才算完整：
+
+1. 在 `internal/rules/<rule>/<rule>.go` 中添加一个 `go/analysis.Analyzer`。
+2. 在该规则的 `testdata/src` 目录下添加包含正例和反例的 `analysistest` 用例。
+3. 在 `internal/rules/registry.go` 中按字母顺序注册分析器。
+4. 在**两个** README 的规则清单中记录该规则。
+5. 说明它要避免的常见审查问题，诊断信息可直接指导修改，并且不修改 AST。
+6. 通过全部 CI 检查。
+
+项目结构参考了
+[golangci-lint 新 linter 官方指南](https://golangci-lint.run/docs/contributing/new-linters/)、
+[Staticcheck](https://github.com/dominikh/go-tools/tree/master/staticcheck)、
+[go-critic](https://github.com/go-critic/go-critic/tree/master/checkers)
+以及 [golangci 官方模块插件示例](https://github.com/golangci/example-plugin-module-linter)
+的成熟约定。
+
+## 项目集成目标
+
+规则主要针对 sofa、r42、erya 及相关项目软件工厂开发中的常见审查问题。新增规则应解决有证据、
+可复现、反复出现的问题，而不是在缺乏项目依据时强加个人代码风格。
+
+## 许可证
+
+MIT。详见 [LICENSE](LICENSE)。
