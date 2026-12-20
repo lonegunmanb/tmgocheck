@@ -143,58 +143,67 @@ func mergeEnvs(envs []*ctxEnv) *ctxEnv {
 	}
 
 	for obj := range varKeys {
-		anyCancelable := false
-		allSafe := true
-		for _, env := range envs {
-			if env == nil {
-				allSafe = false
-				continue
-			}
-			state, ok := env.vars[obj]
-			if !ok {
-				allSafe = false
-				continue
-			}
-			switch state {
-			case ctxCancelable:
-				anyCancelable = true
-				allSafe = false
-			case ctxSafe:
-			default:
-				allSafe = false
-			}
-		}
-		if anyCancelable {
-			out.vars[obj] = ctxCancelable
-		} else if allSafe {
-			out.vars[obj] = ctxSafe
+		if state := mergeVarState(envs, obj); state != ctxUnknown {
+			out.vars[obj] = state
 		}
 	}
-
 	for obj := range litKeys {
-		var chosen *ast.FuncLit
-		same := true
-		for i, env := range envs {
-			var lit *ast.FuncLit
-			if env != nil {
-				lit = env.lits[obj]
-			}
-			if lit == nil {
-				same = false
-				break
-			}
-			if i == 0 {
-				chosen = lit
-			} else if lit != chosen {
-				same = false
-				break
-			}
-		}
-		if same && chosen != nil {
-			out.lits[obj] = chosen
+		if lit := mergeLit(envs, obj); lit != nil {
+			out.lits[obj] = lit
 		}
 	}
 	return out
+}
+
+func mergeVarState(envs []*ctxEnv, obj types.Object) ctxState {
+	anyCancelable := false
+	allSafe := true
+	for _, env := range envs {
+		if env == nil {
+			allSafe = false
+			continue
+		}
+		state, ok := env.vars[obj]
+		if !ok {
+			allSafe = false
+			continue
+		}
+		switch state {
+		case ctxCancelable:
+			anyCancelable = true
+			allSafe = false
+		case ctxSafe:
+		default:
+			allSafe = false
+		}
+	}
+	switch {
+	case anyCancelable:
+		return ctxCancelable
+	case allSafe:
+		return ctxSafe
+	default:
+		return ctxUnknown
+	}
+}
+
+func mergeLit(envs []*ctxEnv, obj types.Object) *ast.FuncLit {
+	var chosen *ast.FuncLit
+	for i, env := range envs {
+		var lit *ast.FuncLit
+		if env != nil {
+			lit = env.lits[obj]
+		}
+		if lit == nil {
+			return nil
+		}
+		if i == 0 {
+			chosen = lit
+		} else if lit != chosen {
+			return nil
+		}
+	}
+	return chosen
 }
 
 type deferredClosure struct {
@@ -713,19 +722,8 @@ func (w *walker) execStmt(states []*flowState, stmt ast.Stmt) []*flowState {
 	if stmt == nil {
 		return states
 	}
-	if len(states) == 0 {
-		switch typed := stmt.(type) {
-		case *ast.LabeledStmt:
-			if typed == nil || typed.Label == nil || len(w.gotos[typed.Label.Name]) == 0 {
-				return states
-			}
-		case *ast.BlockStmt:
-			if len(w.gotos) == 0 {
-				return states
-			}
-		default:
-			return states
-		}
+	if len(states) == 0 && w.shouldSkipEmptyExec(stmt) {
+		return states
 	}
 	switch typed := stmt.(type) {
 	case *ast.BlockStmt:
@@ -762,22 +760,36 @@ func (w *walker) execStmt(states []*flowState, stmt ast.Stmt) []*flowState {
 		w.routeBranch(states, typed)
 		return nil
 	case *ast.IncDecStmt:
-		paths := w.evalExpr(states, typed.X)
-		return outcomesToStates(paths)
+		return w.handleIncDec(states, typed)
 	case *ast.SendStmt:
-		paths := w.evalExpr(states, typed.Chan)
-		paths = w.evalExprFromPaths(paths, typed.Value)
-		for _, path := range paths {
-			if path.lit != nil {
-				path.state.addPending(&pendingLit{lit: path.lit, params: nil})
-			}
-		}
-		return outcomesToStates(paths)
+		return w.handleSend(states, typed)
 	case *ast.EmptyStmt:
 		return states
 	default:
 		return states
 	}
+}
+
+func (w *walker) shouldSkipEmptyExec(stmt ast.Stmt) bool {
+	switch typed := stmt.(type) {
+	case *ast.LabeledStmt:
+		return typed == nil || typed.Label == nil || len(w.gotos[typed.Label.Name]) == 0
+	case *ast.BlockStmt:
+		return len(w.gotos) == 0
+	default:
+		return true
+	}
+}
+
+func (w *walker) handleIncDec(states []*flowState, stmt *ast.IncDecStmt) []*flowState {
+	return outcomesToStates(w.evalExpr(states, stmt.X))
+}
+
+func (w *walker) handleSend(states []*flowState, stmt *ast.SendStmt) []*flowState {
+	paths := w.evalExpr(states, stmt.Chan)
+	paths = w.evalExprFromPaths(paths, stmt.Value)
+	addPathPending(paths)
+	return outcomesToStates(paths)
 }
 
 func outcomesToStates(paths []evalPath) []*flowState {
@@ -972,16 +984,49 @@ func (w *walker) handleSwitch(states []*flowState, stmt *ast.SwitchStmt, label s
 	w.targets = append(w.targets, target)
 	defer func() { w.targets = w.targets[:len(w.targets)-1] }()
 
+	clauses := switchClauses(stmt.Body)
+	matchedInputs, cursor, hasDefault := w.matchSwitchInputs(base, clauses)
+
+	var out []*flowState
+	var carry []*flowState
+	for i, clause := range clauses {
+		input := switchClauseInput(clause, matchedInputs[i], cursor)
+		if len(carry) > 0 {
+			input = append(input, cloneStates(carry)...)
+			carry = nil
+		}
+		if len(input) == 0 {
+			continue
+		}
+		clauseOut, clauseCarry := w.execSwitchClause(input, clause)
+		out = append(out, clauseOut...)
+		carry = clauseCarry
+	}
+	if len(carry) > 0 {
+		out = append(out, carry...)
+	}
+	if !hasDefault {
+		out = append(out, cloneStates(cursor)...)
+	}
+	out = append(out, target.breaks...)
+	return joinStates(out)
+}
+
+func switchClauses(body *ast.BlockStmt) []*ast.CaseClause {
+	if body == nil {
+		return nil
+	}
 	var clauses []*ast.CaseClause
-	if stmt.Body != nil {
-		for _, item := range stmt.Body.List {
-			clause, ok := item.(*ast.CaseClause)
-			if ok && clause != nil {
-				clauses = append(clauses, clause)
-			}
+	for _, item := range body.List {
+		clause, ok := item.(*ast.CaseClause)
+		if ok && clause != nil {
+			clauses = append(clauses, clause)
 		}
 	}
+	return clauses
+}
 
+func (w *walker) matchSwitchInputs(base []*flowState, clauses []*ast.CaseClause) ([][]*flowState, []*flowState, bool) {
 	matchedInputs := make([][]*flowState, len(clauses))
 	cursor := cloneStates(base)
 	hasDefault := false
@@ -997,43 +1042,26 @@ func (w *walker) handleSwitch(states []*flowState, stmt *ast.SwitchStmt, label s
 		matchedInputs[i] = matched
 		cursor = cloneStates(matched)
 	}
+	return matchedInputs, cursor, hasDefault
+}
 
-	var out []*flowState
-	var carry []*flowState
-	for i, clause := range clauses {
-		var input []*flowState
-		if clause.List == nil {
-			input = cloneStates(cursor)
-		} else {
-			input = cloneStates(matchedInputs[i])
-		}
-		if len(carry) > 0 {
-			input = append(input, cloneStates(carry)...)
-			carry = nil
-		}
-		if len(input) == 0 {
-			continue
-		}
-		if len(clause.Body) > 0 {
-			last := clause.Body[len(clause.Body)-1]
-			if fb, ok := last.(*ast.BranchStmt); ok && fb != nil && fb.Tok == token.FALLTHROUGH {
-				bodyStates := w.execBlock(input, &ast.BlockStmt{List: clause.Body[:len(clause.Body)-1]})
-				carry = cloneStates(bodyStates)
-				continue
-			}
-			out = append(out, w.execBlock(input, &ast.BlockStmt{List: clause.Body})...)
-		} else {
-			out = append(out, input...)
-		}
+func switchClauseInput(clause *ast.CaseClause, matched, cursor []*flowState) []*flowState {
+	if clause.List == nil {
+		return cloneStates(cursor)
 	}
-	if len(carry) > 0 {
-		out = append(out, carry...)
+	return cloneStates(matched)
+}
+
+func (w *walker) execSwitchClause(input []*flowState, clause *ast.CaseClause) ([]*flowState, []*flowState) {
+	if len(clause.Body) == 0 {
+		return input, nil
 	}
-	if !hasDefault {
-		out = append(out, cloneStates(cursor)...)
+	last := clause.Body[len(clause.Body)-1]
+	if fb, ok := last.(*ast.BranchStmt); ok && fb != nil && fb.Tok == token.FALLTHROUGH {
+		bodyStates := w.execBlock(input, &ast.BlockStmt{List: clause.Body[:len(clause.Body)-1]})
+		return nil, cloneStates(bodyStates)
 	}
-	out = append(out, target.breaks...)
-	return joinStates(out)
+	return w.execBlock(input, &ast.BlockStmt{List: clause.Body}), nil
 }
 
 func (w *walker) handleTypeSwitch(states []*flowState, stmt *ast.TypeSwitchStmt, label string) []*flowState {
@@ -1454,135 +1482,144 @@ func (w *walker) evalExprFromPaths(paths []evalPath, expr ast.Expr) []evalPath {
 
 func (w *walker) evalExpr(states []*flowState, expr ast.Expr) []evalPath {
 	if expr == nil {
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
-		}
-		return out
+		return unknownExprPaths(states)
 	}
 	switch typed := expr.(type) {
 	case *ast.ParenExpr:
 		return w.evalExpr(states, typed.X)
 	case *ast.Ident:
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			if st == nil {
-				continue
-			}
-			var obj types.Object
-			if w.checker.pass.TypesInfo != nil {
-				obj = w.checker.pass.TypesInfo.Uses[typed]
-				if obj == nil {
-					obj = w.checker.pass.TypesInfo.Defs[typed]
-				}
-			}
-			lit := st.env.lookupLit(obj)
-			state := st.env.lookup(obj)
-			out = append(out, evalPath{state: st, vals: []ctxState{state}, lit: lit})
-		}
-		return out
+		return w.evalIdent(states, typed)
 	case *ast.FuncLit:
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}, lit: typed})
-		}
-		return out
+		return evalFuncLit(states, typed)
 	case *ast.BasicLit:
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
-		}
-		return out
+		return unknownExprPaths(states)
 	case *ast.SelectorExpr:
-		paths := w.evalExpr(states, typed.X)
-		return unknownValues(paths)
+		return w.evalUnaryChild(states, typed.X)
 	case *ast.StarExpr:
-		paths := w.evalExpr(states, typed.X)
-		return unknownValues(paths)
+		return w.evalUnaryChild(states, typed.X)
 	case *ast.UnaryExpr:
-		paths := w.evalExpr(states, typed.X)
-		return unknownValues(paths)
+		return w.evalUnaryChild(states, typed.X)
 	case *ast.BinaryExpr:
-		if typed.Op == token.LAND || typed.Op == token.LOR {
-			trueStates, falseStates := w.evalCondition(states, typed)
-			all := joinStates(append(trueStates, falseStates...))
-			out := make([]evalPath, 0, len(all))
-			for _, st := range all {
-				out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
-			}
-			return out
-		}
-		paths := w.evalExpr(states, typed.X)
-		paths = w.evalExprFromPaths(paths, typed.Y)
-		return unknownValues(paths)
+		return w.evalBinaryExpr(states, typed)
 	case *ast.IndexExpr:
 		paths := w.evalExpr(states, typed.X)
 		paths = w.evalExprFromPaths(paths, typed.Index)
 		return unknownValues(paths)
 	case *ast.IndexListExpr:
-		paths := w.evalExpr(states, typed.X)
-		for _, index := range typed.Indices {
-			paths = w.evalExprFromPaths(paths, index)
-		}
-		return unknownValues(paths)
+		return w.evalIndexListExpr(states, typed)
 	case *ast.SliceExpr:
-		paths := w.evalExpr(states, typed.X)
-		paths = w.evalExprFromPaths(paths, typed.Low)
-		paths = w.evalExprFromPaths(paths, typed.High)
-		paths = w.evalExprFromPaths(paths, typed.Max)
-		return unknownValues(paths)
+		return w.evalSliceExpr(states, typed)
 	case *ast.TypeAssertExpr:
-		paths := w.evalExpr(states, typed.X)
-		return unknownValues(paths)
+		return w.evalUnaryChild(states, typed.X)
 	case *ast.CompositeLit:
-		paths := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			paths = append(paths, evalPath{state: st, vals: []ctxState{ctxUnknown}})
-		}
-		for _, elt := range typed.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok && kv != nil {
-				keyPaths := w.evalExprFromPaths(paths, kv.Key)
-				valuePaths := w.evalExprFromPaths(keyPaths, kv.Value)
-				for _, path := range keyPaths {
-					if path.lit != nil {
-						path.state.addPending(&pendingLit{lit: path.lit, params: nil})
-					}
-				}
-				for _, path := range valuePaths {
-					if path.lit != nil {
-						path.state.addPending(&pendingLit{lit: path.lit, params: nil})
-					}
-				}
-				paths = unknownValues(valuePaths)
-				continue
-			}
-			next := w.evalExprFromPaths(paths, elt)
-			for _, path := range next {
-				if path.lit != nil {
-					path.state.addPending(&pendingLit{lit: path.lit, params: nil})
-				}
-			}
-			paths = unknownValues(next)
-		}
-		return unknownValues(paths)
+		return w.evalCompositeLit(states, typed)
 	case *ast.KeyValueExpr:
-		paths := w.evalExpr(states, typed.Key)
-		paths = w.evalExprFromPaths(paths, typed.Value)
-		return unknownValues(paths)
+		return w.evalKeyValueExpr(states, typed)
 	case *ast.CallExpr:
 		return w.evalCall(states, typed)
 	case *ast.ArrayType, *ast.StructType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
-		}
-		return out
+		return unknownExprPaths(states)
 	default:
-		out := make([]evalPath, 0, len(states))
-		for _, st := range states {
-			out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
+		return unknownExprPaths(states)
+	}
+}
+
+func unknownExprPaths(states []*flowState) []evalPath {
+	out := make([]evalPath, 0, len(states))
+	for _, st := range states {
+		out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}})
+	}
+	return out
+}
+
+func (w *walker) evalIdent(states []*flowState, ident *ast.Ident) []evalPath {
+	out := make([]evalPath, 0, len(states))
+	for _, st := range states {
+		if st == nil {
+			continue
 		}
-		return out
+		var obj types.Object
+		if w.checker.pass.TypesInfo != nil {
+			obj = w.checker.pass.TypesInfo.Uses[ident]
+			if obj == nil {
+				obj = w.checker.pass.TypesInfo.Defs[ident]
+			}
+		}
+		lit := st.env.lookupLit(obj)
+		state := st.env.lookup(obj)
+		out = append(out, evalPath{state: st, vals: []ctxState{state}, lit: lit})
+	}
+	return out
+}
+
+func evalFuncLit(states []*flowState, lit *ast.FuncLit) []evalPath {
+	out := make([]evalPath, 0, len(states))
+	for _, st := range states {
+		out = append(out, evalPath{state: st, vals: []ctxState{ctxUnknown}, lit: lit})
+	}
+	return out
+}
+
+func (w *walker) evalUnaryChild(states []*flowState, expr ast.Expr) []evalPath {
+	return unknownValues(w.evalExpr(states, expr))
+}
+
+func (w *walker) evalBinaryExpr(states []*flowState, expr *ast.BinaryExpr) []evalPath {
+	if expr.Op == token.LAND || expr.Op == token.LOR {
+		trueStates, falseStates := w.evalCondition(states, expr)
+		all := joinStates(append(trueStates, falseStates...))
+		return unknownExprPaths(all)
+	}
+	paths := w.evalExpr(states, expr.X)
+	paths = w.evalExprFromPaths(paths, expr.Y)
+	return unknownValues(paths)
+}
+
+func (w *walker) evalIndexListExpr(states []*flowState, expr *ast.IndexListExpr) []evalPath {
+	paths := w.evalExpr(states, expr.X)
+	for _, index := range expr.Indices {
+		paths = w.evalExprFromPaths(paths, index)
+	}
+	return unknownValues(paths)
+}
+
+func (w *walker) evalSliceExpr(states []*flowState, expr *ast.SliceExpr) []evalPath {
+	paths := w.evalExpr(states, expr.X)
+	paths = w.evalExprFromPaths(paths, expr.Low)
+	paths = w.evalExprFromPaths(paths, expr.High)
+	paths = w.evalExprFromPaths(paths, expr.Max)
+	return unknownValues(paths)
+}
+
+func (w *walker) evalCompositeLit(states []*flowState, lit *ast.CompositeLit) []evalPath {
+	paths := unknownExprPaths(states)
+	for _, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok && kv != nil {
+			keyPaths := w.evalExprFromPaths(paths, kv.Key)
+			valuePaths := w.evalExprFromPaths(keyPaths, kv.Value)
+			addPathPending(keyPaths)
+			addPathPending(valuePaths)
+			paths = unknownValues(valuePaths)
+			continue
+		}
+		next := w.evalExprFromPaths(paths, elt)
+		addPathPending(next)
+		paths = unknownValues(next)
+	}
+	return unknownValues(paths)
+}
+
+func (w *walker) evalKeyValueExpr(states []*flowState, expr *ast.KeyValueExpr) []evalPath {
+	paths := w.evalExpr(states, expr.Key)
+	paths = w.evalExprFromPaths(paths, expr.Value)
+	return unknownValues(paths)
+}
+
+func addPathPending(paths []evalPath) {
+	for _, path := range paths {
+		if path.lit != nil {
+			path.state.addPending(&pendingLit{lit: path.lit, params: nil})
+		}
 	}
 }
 
@@ -1994,58 +2031,70 @@ func (w *walker) handleDecl(states []*flowState, stmt *ast.DeclStmt) []*flowStat
 			continue
 		}
 		if len(spec.Values) == 0 {
-			for _, name := range spec.Names {
-				obj := w.objectForLHS(name)
-				if obj != nil && obj.Name() != "_" {
-					for _, st := range current {
-						st.env.set(obj, ctxUnknown)
-						st.env.deleteLit(obj)
-					}
-				}
-			}
+			w.resetSpecVars(current, spec)
 			continue
 		}
-		paths := w.evalExprList(current, spec.Values)
-		var next []*flowState
-		for _, path := range paths {
-			if path.state == nil {
-				continue
-			}
-			st := path.state
-			flat := flattenValues(path.items)
-			lits := flattenLits(path.items)
-			for i, name := range spec.Names {
-				val := ctxUnknown
-				if i < len(flat) {
-					val = flat[i]
-				}
-				var rhsLit *ast.FuncLit
-				if i < len(lits) {
-					rhsLit = lits[i]
-				}
-				obj := w.objectForLHS(name)
-				if obj == nil || obj.Name() == "_" {
-					if rhsLit != nil {
-						st.addPending(&pendingLit{lit: rhsLit, params: nil})
-					}
-					continue
-				}
-				if rhsLit != nil {
-					st.env.set(obj, ctxUnknown)
-					st.env.setLit(obj, rhsLit)
-				} else {
-					st.env.set(obj, val)
-					st.env.deleteLit(obj)
-				}
-			}
-			next = append(next, st)
-		}
-		current = joinStates(next)
+		current = w.evalDeclSpec(current, spec)
 		if len(current) == 0 {
 			break
 		}
 	}
 	return current
+}
+
+func (w *walker) resetSpecVars(states []*flowState, spec *ast.ValueSpec) {
+	for _, name := range spec.Names {
+		obj := w.objectForLHS(name)
+		if obj == nil || obj.Name() == "_" {
+			continue
+		}
+		for _, st := range states {
+			st.env.set(obj, ctxUnknown)
+			st.env.deleteLit(obj)
+		}
+	}
+}
+
+func (w *walker) evalDeclSpec(states []*flowState, spec *ast.ValueSpec) []*flowState {
+	paths := w.evalExprList(states, spec.Values)
+	var next []*flowState
+	for _, path := range paths {
+		if path.state == nil {
+			continue
+		}
+		w.applyDeclPath(path.state, spec, path.items)
+		next = append(next, path.state)
+	}
+	return joinStates(next)
+}
+
+func (w *walker) applyDeclPath(st *flowState, spec *ast.ValueSpec, items []evalPath) {
+	flat := flattenValues(items)
+	lits := flattenLits(items)
+	for i, name := range spec.Names {
+		val := ctxUnknown
+		if i < len(flat) {
+			val = flat[i]
+		}
+		var rhsLit *ast.FuncLit
+		if i < len(lits) {
+			rhsLit = lits[i]
+		}
+		obj := w.objectForLHS(name)
+		if obj == nil || obj.Name() == "_" {
+			if rhsLit != nil {
+				st.addPending(&pendingLit{lit: rhsLit, params: nil})
+			}
+			continue
+		}
+		if rhsLit != nil {
+			st.env.set(obj, ctxUnknown)
+			st.env.setLit(obj, rhsLit)
+		} else {
+			st.env.set(obj, val)
+			st.env.deleteLit(obj)
+		}
+	}
 }
 
 func (w *walker) handleDefer(states []*flowState, stmt *ast.DeferStmt) []*flowState {
@@ -2217,6 +2266,16 @@ func (c *checker) contextArgMask(call *ast.CallExpr, argCount int) []bool {
 	if c == nil || call == nil {
 		return nil
 	}
+	mask := c.aggregateArgContextMask(call, argCount)
+	if len(mask) != argCount {
+		if fallback, ok := c.callParamContextMask(call, argCount); ok {
+			mask = fallback
+		}
+	}
+	return mask
+}
+
+func (c *checker) aggregateArgContextMask(call *ast.CallExpr, argCount int) []bool {
 	mask := make([]bool, 0, argCount)
 	for _, arg := range call.Args {
 		if arg == nil {
@@ -2231,26 +2290,36 @@ func (c *checker) contextArgMask(call *ast.CallExpr, argCount int) []bool {
 		}
 		mask = append(mask, c.isContextType(c.typeOf(arg)))
 	}
-	if len(mask) != argCount {
-		if fn := calledFunc(c.pass, call.Fun); fn != nil {
-			if sig, ok := fn.Type().(*types.Signature); ok && sig != nil {
-				mask = mask[:0]
-				for i := 0; i < argCount; i++ {
-					var paramType types.Type
-					if i < sig.Params().Len() {
-						paramType = sig.Params().At(i).Type()
-						if sig.Variadic() && i >= sig.Params().Len()-1 {
-							if slice, ok := types.Unalias(paramType).(*types.Slice); ok {
-								paramType = slice.Elem()
-							}
-						}
-					}
-					mask = append(mask, c.isContextType(paramType))
-				}
-			}
+	return mask
+}
+
+func (c *checker) callParamContextMask(call *ast.CallExpr, argCount int) ([]bool, bool) {
+	fn := calledFunc(c.pass, call.Fun)
+	if fn == nil {
+		return nil, false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig == nil {
+		return nil, false
+	}
+	mask := make([]bool, 0, argCount)
+	for i := 0; i < argCount; i++ {
+		mask = append(mask, c.isContextType(callParamType(sig, i)))
+	}
+	return mask, true
+}
+
+func callParamType(sig *types.Signature, index int) types.Type {
+	if sig == nil || index >= sig.Params().Len() {
+		return nil
+	}
+	paramType := sig.Params().At(index).Type()
+	if sig.Variadic() && index >= sig.Params().Len()-1 {
+		if slice, ok := types.Unalias(paramType).(*types.Slice); ok {
+			return slice.Elem()
 		}
 	}
-	return mask
+	return paramType
 }
 
 func (c *checker) reportCleanup(call *ast.CallExpr, name string) {

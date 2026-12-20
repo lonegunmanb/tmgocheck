@@ -5,6 +5,49 @@ run:
 
 linters:
   default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - durationcheck
+    - errorlint
+    - funlen
+    - gocognit
+    - gocritic
+    - gosec
+    - nilerr
+    - nolintlint
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+
+  settings:
+    depguard:
+      rules:
+        no-cgo:
+          deny:
+            - pkg: C
+              desc: CGo is not allowed; tmgocheck must remain 100% pure Go
+    funlen:
+      lines: 80
+      statements: 50
+    gocognit:
+      min-complexity: 30
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+  exclusions:
+    paths:
+      - '(^|/)testdata/'
+    rules:
+      - path: _test\.go$
+        linters:
+          - bodyclose
+          - noctx
+          - nilerr
+          - funlen
+          - gocognit
+          - gosec
 
 formatters:
   enable:
