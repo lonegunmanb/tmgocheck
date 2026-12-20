@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"golang.org/x/tools/go/analysis"
 )
 
 // registered is deliberately explicit so each new rule is visible in review.
 // Add analyzers from internal/rules/<rule> here in alphabetical order.
 var registered = []*analysis.Analyzer{
-	// rule.Analyzer,
+	dtoomitempty.Analyzer,
 }
 
 // Analyzers validates and returns a copy of the registered analyzer list.

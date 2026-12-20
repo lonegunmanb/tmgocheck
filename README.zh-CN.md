@@ -16,8 +16,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 
 ## 当前状态
 
-仓库已经完成初始脚手架，目前还没有生产环境规则。后续规则只通过经过审查的 pull request
-加入。
+仓库目前包含下方规则清单中的规则，后续规则只通过经过审查的 pull request 加入。
 
 ## 规则清单
 
@@ -27,7 +26,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 <!-- rules:start -->
 | 规则 | 用途 | 状态 |
 | --- | --- | --- |
-| _暂时为空_ | _后续规则通过经过审查的 pull request 添加。_ | 计划中 |
+| `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
 <!-- rules:end -->
 
 ## 仓库结构

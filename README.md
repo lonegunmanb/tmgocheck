@@ -17,8 +17,8 @@ the standalone `tmgocheck` command.
 
 ## Status
 
-The repository is scaffolded and currently contains no production rules. Rules
-are intentionally added only through reviewed pull requests.
+The repository currently ships the rules listed below, added only through
+reviewed pull requests.
 
 ## Rule inventory
 
@@ -29,7 +29,7 @@ update both inventories.
 <!-- rules:start -->
 | Rule | Purpose | Status |
 | --- | --- | --- |
-| _None yet._ | _Rules will be added through reviewed pull requests._ | Planned |
+| `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
 <!-- rules:end -->
 
 ## Repository layout
