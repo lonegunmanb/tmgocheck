@@ -1,0 +1,3 @@
+package generateddefined
+
+type GeneratedCopyUpdateRequest GeneratedCopyOptions

@@ -7,6 +7,7 @@ import (
 
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -15,6 +16,7 @@ import (
 var registered = []*analysis.Analyzer{
 	defercancelctx.Analyzer,
 	dtoomitempty.Analyzer,
+	putvaluefield.Analyzer,
 }
 
 // Analyzers validates and returns a copy of the registered analyzer list.
