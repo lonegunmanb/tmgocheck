@@ -1,10 +1,12 @@
 package tmgocheck
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/golangci/plugin-module-register/register"
 	"github.com/lonegunmanb/tmgocheck/internal/rules"
+	"golang.org/x/tools/go/analysis/analysistest"
 )
 
 func TestPlugin(t *testing.T) {
@@ -40,5 +42,101 @@ func TestPluginRejectsUnknownSettings(t *testing.T) {
 	_, err := New(map[string]any{"unknown": true})
 	if err == nil {
 		t.Fatal("New() accepted an unknown setting")
+	}
+}
+
+func TestPluginLayerDAGSettings(t *testing.T) {
+	linter, err := New(map[string]any{
+		"layerdag": map[string]any{
+			"layers": [][]string{
+				{"layerdagtest/glob/high*"},
+				{"layerdagtest/glob/low*"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create plugin with nested layerdag settings: %v", err)
+	}
+
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "layerdag" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "layerdag", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(
+			t,
+			testdata,
+			analyzer,
+			"example.com/app/layerdagtest/glob/low",
+		)
+	}
+	if !found {
+		t.Fatal("plugin did not expose layerdag analyzer")
+	}
+}
+
+func TestPluginLayerDAGDirectSettings(t *testing.T) {
+	linter, err := New(map[string]any{
+		"layers": [][]string{{"layerdagtest/glob/high*"}, {"layerdagtest/glob/low*"}},
+	})
+	if err != nil {
+		t.Fatalf("create plugin with direct layerdag settings: %v", err)
+	}
+	if _, err := linter.BuildAnalyzers(); err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+}
+
+func TestPluginRejectsInvalidLayerDAGSettings(t *testing.T) {
+	_, err := New(map[string]any{
+		"layerdag": map[string]any{
+			"layers": [][]string{{"pkg/a"}, {"pkg/a"}},
+		},
+	})
+	if err == nil {
+		t.Fatal("New() accepted conflicting layerdag settings")
+	}
+}
+
+func TestPluginLayerDAGCommaInStructuredExemption(t *testing.T) {
+	linter, err := New(map[string]any{
+		"layerdag": map[string]any{
+			"layers": [][]string{
+				{"layerdagtest/notify"},
+				{"layerdagtest/notifyconsumer"},
+			},
+			"exemptSymbols": []string{"layerdagtest/notify.PublishV[1,2]"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create plugin with comma glob exemption: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	testdata, err := filepath.Abs(filepath.Join("internal", "rules", "layerdag", "testdata"))
+	if err != nil {
+		t.Fatalf("resolve testdata path: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "layerdag" {
+			continue
+		}
+		found = true
+		analysistest.Run(t, testdata, analyzer, "example.com/app/layerdagtest/notifyconsumer")
+	}
+	if !found {
+		t.Fatal("plugin did not expose layerdag analyzer")
 	}
 }

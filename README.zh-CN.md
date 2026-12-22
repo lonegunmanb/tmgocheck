@@ -28,10 +28,41 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | --- | --- | --- |
 | `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
+| `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录，以及调用 `go build -o` 时缺少 Windows `.exe` 后缀且未做 `runtime.GOOS` 处理或非 Windows 构建约束的代码 | 稳定 |
 | `urlqueryerr` | 标记对入站 HTTP 请求 URL 调用 `URL.Query()` 的代码，该调用会静默丢弃查询参数解析错误，应改用 `url.ParseQuery(...)` 并显式处理错误 | 稳定 |
 <!-- rules:end -->
+
+## 配置 layerdag
+
+`layerdag` 在未配置层级时为空操作。在 `.golangci.yml` 插件设置中按从高层（索引 0）到低层的顺序声明层级：
+
+```yaml
+linters:
+  settings:
+    custom:
+      tmgocheck:
+        type: module
+        description: Project-specific Go lint rules for sofa, r42, and erya.
+        original-url: github.com/lonegunmanb/tmgocheck
+        settings:
+          layerdag:
+            layers:
+              - ["internal/actor/operator"]
+              - ["internal/actor/run"]
+              - ["internal/actor/merge", "nib/actor/task"]
+              - ["nib/actor/registry"]
+            exemptAsync:
+              - "internal/outbox"
+            exemptSymbols:
+              - "nib/actor/registry.PublishAsync"
+```
+
+包模式支持前缀和 glob 匹配。豁免模式可以匹配包或限定符号
+（`package/path.Symbol`、`package/path.Type.Method`）。独立检查器通过
+`-layerdag.layers`、`-layerdag.exempt-async`、`-layerdag.exempt-symbols` 等
+分析器参数暴露相同设置。
 
 ## 仓库结构
 

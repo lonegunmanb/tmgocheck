@@ -1,0 +1,3 @@
+package high
+
+func Sync() {}

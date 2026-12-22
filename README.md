@@ -31,10 +31,42 @@ update both inventories.
 | --- | --- | --- |
 | `defercancelctx` | Flags deferred cleanup, abort, rollback, and release calls that reuse a cancelable `context.Context` instead of a detached `context.WithoutCancel(...)` or background context | Stable |
 | `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
+| `layerdag` | Enforces configured ordered package layers by flagging upward imports and synchronous calls from lower layers to higher layers, with optional async/outbox exemptions | Stable |
 | `putvaluefield` | Flags bare value fields (`bool`, integer, float, and named string enum types) on update/PUT/PATCH/policy/governance/set request DTOs so omitted JSON fields cannot silently overwrite existing state with zero values | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp` or invoke `go build -o` without a Windows `.exe` suffix and without `runtime.GOOS` handling or non-Windows build constraints | Stable |
 | `urlqueryerr` | Flags `URL.Query()` calls on incoming HTTP request URLs, which silently discard malformed query parse errors instead of requiring `url.ParseQuery(...)` error handling | Stable |
 <!-- rules:end -->
+
+## Configuring layerdag
+
+`layerdag` is a no-op until layers are configured. Declare ordered layers from
+highest (index 0) to lowest in `.golangci.yml` plugin settings:
+
+```yaml
+linters:
+  settings:
+    custom:
+      tmgocheck:
+        type: module
+        description: Project-specific Go lint rules for sofa, r42, and erya.
+        original-url: github.com/lonegunmanb/tmgocheck
+        settings:
+          layerdag:
+            layers:
+              - ["internal/actor/operator"]
+              - ["internal/actor/run"]
+              - ["internal/actor/merge", "nib/actor/task"]
+              - ["nib/actor/registry"]
+            exemptAsync:
+              - "internal/outbox"
+            exemptSymbols:
+              - "nib/actor/registry.PublishAsync"
+```
+
+Package patterns support prefix and glob matching. Exempt patterns may match
+packages or qualified symbols (`package/path.Symbol`, `package/path.Type.Method`).
+The standalone checker exposes the same settings through analyzer flags such as
+`-layerdag.layers`, `-layerdag.exempt-async`, `-layerdag.exempt-symbols`.
 
 ## Repository layout
 

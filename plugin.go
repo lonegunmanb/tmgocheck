@@ -4,6 +4,7 @@ package tmgocheck
 import (
 	"github.com/golangci/plugin-module-register/register"
 	"github.com/lonegunmanb/tmgocheck/internal/rules"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -13,21 +14,68 @@ func init() {
 	register.Plugin(pluginName, New)
 }
 
-type settings struct{}
+type settings struct {
+	LayerDAG       *layerdag.Config `json:"layerdag,omitempty"`
+	Rules          *rulesSettings   `json:"rules,omitempty"`
+	Layers         [][]string       `json:"layers,omitempty"`
+	Exempt         []string         `json:"exempt,omitempty"`
+	ExemptAsync    []string         `json:"exemptAsync,omitempty"`
+	ExemptPackages []string         `json:"exemptPackages,omitempty"`
+	ExemptSymbols  []string         `json:"exemptSymbols,omitempty"`
+}
 
-type plugin struct{}
+type rulesSettings struct {
+	LayerDAG *layerdag.Config `json:"layerdag,omitempty"`
+}
+
+type plugin struct {
+	config rules.Config
+}
 
 // New constructs the tmgocheck golangci-lint plugin.
 func New(rawSettings any) (register.LinterPlugin, error) {
-	if _, err := register.DecodeSettings[settings](rawSettings); err != nil {
+	decoded, err := register.DecodeSettings[settings](rawSettings)
+	if err != nil {
 		return nil, err
 	}
 
-	return &plugin{}, nil
+	config := rules.Config{LayerDAG: decoded.layerDAGConfig()}
+	if _, err := rules.AnalyzersWithConfig(config); err != nil {
+		return nil, err
+	}
+
+	return &plugin{config: config}, nil
+}
+
+func (s settings) layerDAGConfig() layerdag.Config {
+	var config layerdag.Config
+	if s.Rules != nil && s.Rules.LayerDAG != nil {
+		config = *s.Rules.LayerDAG
+	}
+	if s.LayerDAG != nil {
+		config = *s.LayerDAG
+	}
+	if s.Layers != nil {
+		config.Layers = s.Layers
+	}
+	if s.Exempt != nil {
+		config.Exempt = s.Exempt
+	}
+	if s.ExemptAsync != nil {
+		config.ExemptAsync = s.ExemptAsync
+	}
+	if s.ExemptPackages != nil {
+		config.ExemptPackages = s.ExemptPackages
+	}
+	if s.ExemptSymbols != nil {
+		config.ExemptSymbols = s.ExemptSymbols
+	}
+
+	return config
 }
 
 func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return rules.Analyzers()
+	return rules.AnalyzersWithConfig(p.config)
 }
 
 func (p *plugin) GetLoadMode() string {

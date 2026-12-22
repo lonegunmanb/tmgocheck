@@ -7,24 +7,43 @@ import (
 
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
 )
 
-// registered is deliberately explicit so each new rule is visible in review.
-// Add analyzers from internal/rules/<rule> here in alphabetical order.
-var registered = []*analysis.Analyzer{
-	defercancelctx.Analyzer,
-	dtoomitempty.Analyzer,
-	putvaluefield.Analyzer,
-	testportability.Analyzer,
-	urlqueryerr.Analyzer,
+// Config holds per-rule configuration supplied by plugin settings or callers
+// constructing the analyzer registry programmatically.
+type Config struct {
+	LayerDAG layerdag.Config `json:"layerdag"`
 }
 
-// Analyzers validates and returns a copy of the registered analyzer list.
+// Analyzers validates and returns a copy of the registered analyzer list using
+// default rule configuration.
 func Analyzers() ([]*analysis.Analyzer, error) {
+	return AnalyzersWithConfig(Config{})
+}
+
+// AnalyzersWithConfig validates the rule configuration and returns a copy of
+// the registered analyzer list configured accordingly.
+func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
+	if err := config.LayerDAG.Validate(); err != nil {
+		return nil, err
+	}
+
+	// registered is deliberately explicit so each new rule is visible in
+	// review. Add analyzers from internal/rules/<rule> here in alphabetical
+	// order.
+	registered := []*analysis.Analyzer{
+		defercancelctx.Analyzer,
+		dtoomitempty.Analyzer,
+		layerdag.NewAnalyzer(config.LayerDAG),
+		putvaluefield.Analyzer,
+		testportability.Analyzer,
+		urlqueryerr.Analyzer,
+	}
 	if err := analysis.Validate(registered); err != nil {
 		return nil, fmt.Errorf("validate analyzer registry: %w", err)
 	}
