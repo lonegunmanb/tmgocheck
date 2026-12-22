@@ -30,6 +30,7 @@ update both inventories.
 | Rule | Purpose | Status |
 | --- | --- | --- |
 | `defercancelctx` | Flags deferred cleanup, abort, rollback, and release calls that reuse a cancelable `context.Context` instead of a detached `context.WithoutCancel(...)` or background context | Stable |
+| `deferunlock` | Flags functions that combine an unconditional deferred `sync.Mutex`/`sync.RWMutex` `Unlock`/`RUnlock` with an explicit unlock of the same lock, which can panic with double unlock | Stable |
 | `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
 | `layerdag` | Enforces configured ordered package layers by flagging upward imports and synchronous calls from lower layers to higher layers, with optional async/outbox exemptions | Stable |
 | `putvaluefield` | Flags bare value fields (`bool`, integer, float, and named string enum types) on update/PUT/PATCH/policy/governance/set request DTOs so omitted JSON fields cannot silently overwrite existing state with zero values | Stable |
