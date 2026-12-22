@@ -33,6 +33,7 @@ update both inventories.
 | `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
 | `layerdag` | Enforces configured ordered package layers by flagging upward imports and synchronous calls from lower layers to higher layers, with optional async/outbox exemptions | Stable |
 | `putvaluefield` | Flags bare value fields (`bool`, integer, float, and named string enum types) on update/PUT/PATCH/policy/governance/set request DTOs so omitted JSON fields cannot silently overwrite existing state with zero values | Stable |
+| `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp` or invoke `go build -o` without a Windows `.exe` suffix and without `runtime.GOOS` handling or non-Windows build constraints | Stable |
 | `urlqueryerr` | Flags `URL.Query()` calls on incoming HTTP request URLs, which silently discard malformed query parse errors instead of requiring `url.ParseQuery(...)` error handling | Stable |
 <!-- rules:end -->

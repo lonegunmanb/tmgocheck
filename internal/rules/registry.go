@@ -9,6 +9,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
@@ -41,6 +42,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		dtoomitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
 		putvaluefield.Analyzer,
+		stringbyterune.Analyzer,
 		testportability.Analyzer,
 		urlqueryerr.Analyzer,
 	}
