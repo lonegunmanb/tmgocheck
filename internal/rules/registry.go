@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
@@ -39,6 +40,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 	// order.
 	registered := []*analysis.Analyzer{
 		defercancelctx.Analyzer,
+		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
 		putvaluefield.Analyzer,
