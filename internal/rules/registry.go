@@ -8,6 +8,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
 )
@@ -18,6 +19,7 @@ var registered = []*analysis.Analyzer{
 	defercancelctx.Analyzer,
 	dtoomitempty.Analyzer,
 	putvaluefield.Analyzer,
+	testportability.Analyzer,
 	urlqueryerr.Analyzer,
 }
 
