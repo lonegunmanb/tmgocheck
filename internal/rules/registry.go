@@ -9,6 +9,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
@@ -43,6 +44,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
+		maprangehash.Analyzer,
 		putvaluefield.Analyzer,
 		stringbyterune.Analyzer,
 		testportability.Analyzer,

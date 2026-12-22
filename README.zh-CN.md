@@ -30,6 +30,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
+| `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录，以及调用 `go build -o` 时缺少 Windows `.exe` 后缀且未做 `runtime.GOOS` 处理或非 Windows 构建约束的代码 | 稳定 |
