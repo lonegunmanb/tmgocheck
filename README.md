@@ -37,6 +37,7 @@ update both inventories.
 | `putvaluefield` | Flags bare value fields (`bool`, integer, float, and named string enum types) on update/PUT/PATCH/policy/governance/set request DTOs so omitted JSON fields cannot silently overwrite existing state with zero values | Stable |
 | `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp` or invoke `go build -o` without a Windows `.exe` suffix and without `runtime.GOOS` handling or non-Windows build constraints | Stable |
+| `testreinvoke` | Flags references inside function bodies that invoke or pass a package-level `func TestXxx(*testing.T)` test function from the same package (direct calls, `t.Run` callbacks, or table-driven function values), advising extraction into an unexported helper instead | Stable |
 | `urlqueryerr` | Flags `URL.Query()` calls on incoming HTTP request URLs, which silently discard malformed query parse errors instead of requiring `url.ParseQuery(...)` error handling | Stable |
 <!-- rules:end -->
 
