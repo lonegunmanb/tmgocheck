@@ -174,3 +174,20 @@ func TestPluginExposesMapRangeHash(t *testing.T) {
 	}
 	t.Fatal("plugin did not expose maprangehash analyzer")
 }
+
+func TestPluginExposesTestReinvoke(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "testreinvoke" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose testreinvoke analyzer")
+}

@@ -34,6 +34,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录，以及调用 `go build -o` 时缺少 Windows `.exe` 后缀且未做 `runtime.GOOS` 处理或非 Windows 构建约束的代码 | 稳定 |
+| `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
 | `urlqueryerr` | 标记对入站 HTTP 请求 URL 调用 `URL.Query()` 的代码，该调用会静默丢弃查询参数解析错误，应改用 `url.ParseQuery(...)` 并显式处理错误 | 稳定 |
 <!-- rules:end -->
 
