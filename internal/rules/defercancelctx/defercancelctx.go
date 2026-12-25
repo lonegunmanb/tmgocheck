@@ -2276,7 +2276,7 @@ func (c *checker) contextArgMask(call *ast.CallExpr, argCount int) []bool {
 }
 
 func (c *checker) aggregateArgContextMask(call *ast.CallExpr, argCount int) []bool {
-	mask := make([]bool, 0, argCount)
+	mask := make([]bool, 0)
 	for _, arg := range call.Args {
 		if arg == nil {
 			mask = append(mask, false)
@@ -2302,7 +2302,7 @@ func (c *checker) callParamContextMask(call *ast.CallExpr, argCount int) ([]bool
 	if !ok || sig == nil {
 		return nil, false
 	}
-	mask := make([]bool, 0, argCount)
+	mask := make([]bool, 0)
 	for i := 0; i < argCount; i++ {
 		mask = append(mask, c.isContextType(callParamType(sig, i)))
 	}
