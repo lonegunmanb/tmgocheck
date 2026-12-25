@@ -8,6 +8,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
@@ -44,6 +45,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		defercancelctx.Analyzer,
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
+		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
 		maprangehash.Analyzer,
 		putvaluefield.Analyzer,

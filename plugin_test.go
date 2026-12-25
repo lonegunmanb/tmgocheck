@@ -191,3 +191,20 @@ func TestPluginExposesTestReinvoke(t *testing.T) {
 	}
 	t.Fatal("plugin did not expose testreinvoke analyzer")
 }
+
+func TestPluginExposesJSONTimeOmitEmpty(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "json_time_omitempty" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose json_time_omitempty analyzer")
+}
