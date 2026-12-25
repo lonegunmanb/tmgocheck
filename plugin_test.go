@@ -208,3 +208,20 @@ func TestPluginExposesJSONTimeOmitEmpty(t *testing.T) {
 	}
 	t.Fatal("plugin did not expose json_time_omitempty analyzer")
 }
+
+func TestPluginExposesUnboundedMakeCap(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "unbounded_make_cap" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose unbounded_make_cap analyzer")
+}

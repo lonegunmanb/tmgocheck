@@ -15,6 +15,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
 )
@@ -52,6 +53,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		stringbyterune.Analyzer,
 		testportability.Analyzer,
 		testreinvoke.Analyzer,
+		unbounded_make_cap.Analyzer,
 		urlqueryerr.Analyzer,
 	}
 	if err := analysis.Validate(registered); err != nil {
