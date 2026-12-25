@@ -59,3 +59,57 @@ func f(n int) {
 		}
 	}
 }
+
+func TestPhysicalFilenameTestExemption(t *testing.T) {
+	cases := []struct {
+		filename string
+		source   string
+		want     int
+	}{
+		{
+			filename: "production.go",
+			source:   "//line allocation_test.go:1\npackage fixture\nfunc buffer(n int) []byte { return make([]byte, n) }\n",
+			want:     1,
+		},
+		{
+			filename: "production_test.go",
+			source:   "//line allocation.go:1\npackage fixture\nfunc buffer(n int) []byte { return make([]byte, n) }\n",
+			want:     0,
+		},
+	}
+	for _, tc := range cases {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, tc.filename, tc.source, parser.ParseComments)
+		if err != nil {
+			t.Fatalf("parse %s: %v", tc.filename, err)
+		}
+		info := &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+		var cfg types.Config
+		pkg, err := cfg.Check("fixture", fset, []*ast.File{file}, info)
+		if err != nil {
+			t.Fatalf("type check %s: %v", tc.filename, err)
+		}
+		got := 0
+		pass := &analysis.Pass{
+			Fset:      fset,
+			Files:     []*ast.File{file},
+			Pkg:       pkg,
+			TypesInfo: info,
+			ResultOf: map[*analysis.Analyzer]any{
+				inspect.Analyzer: inspector.New([]*ast.File{file}),
+			},
+			Report: func(analysis.Diagnostic) { got++ },
+		}
+		if _, err := unbounded_make_cap.Analyzer.Run(pass); err != nil {
+			t.Fatalf("Analyzer.Run %s: %v", tc.filename, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %d diagnostics, want %d", tc.filename, got, tc.want)
+		}
+	}
+}

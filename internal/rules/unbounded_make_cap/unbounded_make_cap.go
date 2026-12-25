@@ -320,7 +320,7 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 				caller.ptrs[obj] = target
 			}
 		}
-		for _, obj := range captured {
+		for obj := range captured {
 			prefix := varKey(obj)
 			for factKey := range caller.facts {
 				deps := c.factDeps[factKey]
@@ -442,6 +442,9 @@ func (c *checker) stateFieldValue(st *flowState, key string, params map[types.Ob
 
 func (c *checker) joinOptional(a, b *flowState, params map[types.Object]bool) *flowState {
 	if a == nil {
+		if b == nil {
+			return nil
+		}
 		return b.clone()
 	}
 	if b == nil {
@@ -695,18 +698,18 @@ func (c *checker) newObjectKey(obj types.Object) string {
 	return key
 }
 
-func (c *checker) ptrTargetKey(obj types.Object, st *flowState) (string, types.Object) {
+func (c *checker) ptrTargetKey(obj types.Object, st *flowState) (string, types.Object, bool) {
 	if st != nil {
 		if target, ok := st.ptrs[obj]; ok {
 			root := c.keyRoots[target]
 			if root == nil {
 				root = obj
 			}
-			return target, root
+			return target, root, true
 		}
 	}
 	c.registerKey(varKey(obj), obj)
-	return varKey(obj), obj
+	return varKey(obj), obj, true
 }
 
 func (c *checker) exprLocKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
@@ -2067,6 +2070,61 @@ func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[typ
 	return flowResult{state: after, conts: conts}
 }
 
+func (c *checker) typeSwitchAssertTainted(assign ast.Stmt, st *flowState, params map[types.Object]bool) bool {
+	as, ok := assign.(*ast.AssignStmt)
+	if !ok || as == nil || len(as.Rhs) != 1 {
+		return false
+	}
+	if ta, ok := unwrapParens(as.Rhs[0]).(*ast.TypeAssertExpr); ok && ta != nil {
+		return c.classify(ta.X, st, params).tainted
+	}
+	return false
+}
+
+func (c *checker) typeSwitchBindingName(assign ast.Stmt) string {
+	as, ok := assign.(*ast.AssignStmt)
+	if !ok || as == nil || len(as.Lhs) != 1 {
+		return ""
+	}
+	id, ok := unwrapParens(as.Lhs[0]).(*ast.Ident)
+	if !ok || id == nil {
+		return ""
+	}
+	return id.Name
+}
+
+func (c *checker) typeSwitchClauseVar(clause *ast.CaseClause, name string) *types.Var {
+	if clause == nil || name == "" {
+		return nil
+	}
+	if c.pass.TypesInfo.Implicits != nil {
+		if v, ok := c.pass.TypesInfo.Implicits[clause].(*types.Var); ok && v != nil {
+			return v
+		}
+	}
+	var found *types.Var
+	for _, stmt := range clause.Body {
+		if found != nil {
+			break
+		}
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if found != nil {
+				return false
+			}
+			id, ok := n.(*ast.Ident)
+			if !ok || id == nil || id.Name != name {
+				return true
+			}
+			if v, ok := c.objectForIdent(id).(*types.Var); ok && v != nil {
+				found = v
+				return false
+			}
+			return true
+		})
+	}
+	return found
+}
+
 func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params map[types.Object]bool) flowResult {
 	if stmt == nil {
 		return flowResult{state: st}
@@ -2078,6 +2136,8 @@ func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params
 		}
 		st = res.state
 	}
+	assertTainted := c.typeSwitchAssertTainted(stmt.Assign, st, params)
+	bindingName := c.typeSwitchBindingName(stmt.Assign)
 	if stmt.Assign != nil {
 		c.walkStmt(stmt.Assign, st, params)
 	}
@@ -2091,10 +2151,37 @@ func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params
 			if !ok || clause == nil {
 				continue
 			}
+			entry := base.clone()
+			clauseVar := c.typeSwitchClauseVar(clause, bindingName)
 			if clause.List == nil {
 				hasDefault = true
+				if clauseVar != nil {
+					entry.vars[clauseVar] = unboundedValue(assertTainted)
+				}
+			} else if clauseVar != nil {
+				var joined *value
+				for _, typeExpr := range clause.List {
+					t := c.typeOf(typeExpr)
+					if t == nil {
+						continue
+					}
+					v := c.applyTypeBounds(unboundedValue(assertTainted), t)
+					if joined == nil {
+						copyV := v
+						joined = &copyV
+					} else {
+						joined.tainted = joined.tainted || v.tainted
+						joined.lo = minEndpoint(joined.lo, v.lo)
+						joined.hi = maxEndpoint(joined.hi, v.hi)
+					}
+				}
+				if joined == nil {
+					v := c.applyTypeBounds(unboundedValue(assertTainted), clauseVar.Type())
+					joined = &v
+				}
+				entry.vars[clauseVar] = *joined
 			}
-			res := c.walkBlock(clause.Body, base.clone(), params)
+			res := c.walkBlock(clause.Body, entry, params)
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
@@ -2345,6 +2432,12 @@ func constantValue(v constant.Value) value {
 			return value{lo: negInf, hi: negInf + 1}
 		}
 		return value{lo: posInf - 1, hi: posInf}
+	}
+	if v.Kind() == constant.Float {
+		if f, ok := constant.Float64Val(v); ok && f == 0 {
+			return boundedValue(0)
+		}
+		return unboundedValue(false)
 	}
 	return value{}
 }
@@ -3086,7 +3179,7 @@ func (c *checker) integerTypeParamBounds(tp *types.TypeParam) (bool, bool, int64
 	}
 	allInt := true
 	narrow := true
-	lo, hi := posInf, negInf
+	lo, hi := int64(posInf), int64(negInf)
 	for _, term := range terms {
 		b, ok := types.Unalias(term).Underlying().(*types.Basic)
 		if !ok || b.Info()&types.IsInteger == 0 {

@@ -190,3 +190,140 @@ func narrowIntegerParams(n uint8, m int16) {
 func narrowIntegerField(req Request) {
 	_ = make([]byte, req.Narrow)
 }
+
+type Batch struct {
+	Size int
+}
+
+type NestedReq struct {
+	Batches []Batch
+	Limits  map[string]int
+}
+
+type EmbLimits struct {
+	Size int
+}
+
+type EmbReq struct {
+	EmbLimits
+}
+
+// QC-001 numeric transfers.
+func smallMask(n int) []byte {
+	mask := 255
+	return make([]byte, n&mask)
+}
+
+// QC-002 loop flow.
+func loopRetryGuarded(n, next, attempts int) {
+	for i := 0; i < attempts && n <= 1024; i++ {
+		_ = make([]byte, n)
+		n = next
+	}
+}
+
+// QC-003 branch flow.
+func switchGuardReturn(n int) []byte {
+	switch {
+	case n > 1024:
+		return nil
+	}
+	return make([]byte, n)
+}
+
+func switchExhaustiveClamp(n, mode int) []byte {
+	switch mode {
+	case 1:
+		n = min(n, 128)
+	default:
+		n = min(n, 256)
+	}
+	return make([]byte, n)
+}
+
+func selectDefaultSafe(override <-chan int) []byte {
+	n := 64
+	select {
+	case n = <-override:
+		return nil
+	default:
+		return make([]byte, n)
+	}
+}
+
+// QC-004 storage identity.
+func storagePointerGuard(n *int) []byte {
+	if *n > 1024 {
+		return nil
+	}
+	return make([]byte, *n)
+}
+
+func storagePromotedGuard(req EmbReq) []byte {
+	if req.Size > 1024 {
+		return nil
+	}
+	return make([]byte, req.EmbLimits.Size)
+}
+
+func storageCopyClamped(req EmbReq) []byte {
+	req.Size = min(req.Size, 1024)
+	cp := req
+	return make([]byte, cp.Size)
+}
+
+func storageReplaced(req *EmbReq) []byte {
+	req = &EmbReq{EmbLimits: EmbLimits{Size: 64}}
+	return make([]byte, req.Size)
+}
+
+// QC-005 closure flow.
+func closureCalledAfterClamp(n int) []byte {
+	allocate := func() []byte { return make([]byte, n) }
+	n = min(n, 1024)
+	return allocate()
+}
+
+// QC-006 source transfers.
+func rangeClamped(req NestedReq) {
+	for _, batch := range req.Batches {
+		if batch.Size > 1024 {
+			continue
+		}
+		_ = make([]byte, batch.Size)
+	}
+}
+
+// QC-007 generics.
+func genericClamped[S ~[]E, E any](n int) S {
+	return make(S, 0, min(n, 1024))
+}
+
+func genericMapAlloc[K comparable, V any](n int) map[K]V {
+	return make(map[K]V, n)
+}
+
+func genericChanAlloc[T any](n int) chan T {
+	return make(chan T, n)
+}
+
+// QC-008 expression guards.
+func guardUnsignedConvert(n int) []byte {
+	if uint(n) > 1024 {
+		return nil
+	}
+	return make([]byte, n)
+}
+
+func guardComputedSize(n int) []byte {
+	if n+32 > 1024 {
+		return nil
+	}
+	return make([]byte, n+32)
+}
+
+func keepNonEmpty(b []byte) bool { return len(b) > 0 }
+
+func guardShortCircuitSafe(n int) bool {
+	return n <= 1024 && keepNonEmpty(make([]byte, n))
+}
