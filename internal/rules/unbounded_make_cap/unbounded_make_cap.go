@@ -70,19 +70,25 @@ func (v value) unsafe() bool {
 type flowState struct {
 	vars   map[types.Object]value
 	fields map[string]value
-	ptrs   map[types.Object]string
+	ptrs   map[types.Object]map[string]bool
 	facts  map[string]value
 }
 
 type flowResult struct {
 	state  *flowState
 	exits  bool
-	breaks *flowState
-	conts  *flowState
+	breaks map[string]*flowState
+	conts  map[string]*flowState
 }
 
 type closureInfo struct {
-	lit *ast.FuncLit
+	lit    *ast.FuncLit
+	called bool
+}
+
+type deferredCall struct {
+	lit  *ast.FuncLit
+	args []value
 }
 
 type labelInfo struct {
@@ -99,6 +105,9 @@ type checker struct {
 	closureActive map[*ast.FuncLit]bool
 	labels        map[string]*labelInfo
 	labelChanged  bool
+	targetStack   []string
+	pendingLabel  string
+	defers        []deferredCall
 	rootCounter   int
 }
 
@@ -169,10 +178,16 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	oldClosureList := c.closureList
 	oldLabels := c.labels
 	oldChanged := c.labelChanged
+	oldTargetStack := c.targetStack
+	oldPendingLabel := c.pendingLabel
+	oldDefers := c.defers
 	c.closures = make(map[types.Object]*closureInfo)
 	c.closureList = nil
 	c.labels = make(map[string]*labelInfo)
 	c.labelChanged = false
+	c.targetStack = nil
+	c.pendingLabel = ""
+	c.defers = nil
 
 	var final flowResult
 	for pass := 0; pass < maxLabelPasses; pass++ {
@@ -188,8 +203,13 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 		finalState = initial.clone()
 	}
 	for _, info := range c.closureList {
-		if info != nil && info.lit != nil {
+		if info != nil && info.lit != nil && !info.called {
 			c.analyzeClosure(info.lit, finalState.clone(), params, nil, false)
+		}
+	}
+	for _, def := range c.defers {
+		if def.lit != nil {
+			c.analyzeClosure(def.lit, finalState.clone(), params, def.args, false)
 		}
 	}
 
@@ -197,6 +217,9 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	c.closureList = oldClosureList
 	c.labels = oldLabels
 	c.labelChanged = oldChanged
+	c.targetStack = oldTargetStack
+	c.pendingLabel = oldPendingLabel
+	c.defers = oldDefers
 }
 
 func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool, st *flowState) {
@@ -281,11 +304,29 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 
 	oldLabels := c.labels
 	oldChanged := c.labelChanged
+	oldTargetStack := c.targetStack
+	oldPendingLabel := c.pendingLabel
+	oldDefers := c.defers
 	c.labels = make(map[string]*labelInfo)
 	c.labelChanged = false
-	c.walkBlock(lit.Body.List, child, childParams)
+	c.targetStack = nil
+	c.pendingLabel = ""
+	c.defers = nil
+	bodyRes := c.walkBlock(lit.Body.List, child, childParams)
+	if bodyRes.state != nil {
+		child = bodyRes.state
+	}
+	childDefers := c.defers
+	for _, def := range childDefers {
+		if def.lit != nil {
+			c.analyzeClosure(def.lit, child.clone(), childParams, def.args, false)
+		}
+	}
 	c.labels = oldLabels
 	c.labelChanged = oldChanged
+	c.targetStack = oldTargetStack
+	c.pendingLabel = oldPendingLabel
+	c.defers = oldDefers
 
 	if mergeBack {
 		captured := make(map[types.Object]bool)
@@ -315,9 +356,9 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 				delete(caller.ptrs, obj)
 			}
 		}
-		for obj, target := range child.ptrs {
+		for obj, targets := range child.ptrs {
 			if captured[obj] {
-				caller.ptrs[obj] = target
+				caller.ptrs[obj] = clonePtrTargets(targets)
 			}
 		}
 		for obj := range captured {
@@ -339,9 +380,46 @@ func newFlowState() *flowState {
 	return &flowState{
 		vars:   make(map[types.Object]value),
 		fields: make(map[string]value),
-		ptrs:   make(map[types.Object]string),
+		ptrs:   make(map[types.Object]map[string]bool),
 		facts:  make(map[string]value),
 	}
+}
+
+func clonePtrTargets(targets map[string]bool) map[string]bool {
+	if len(targets) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(targets))
+	for target := range targets {
+		out[target] = true
+	}
+	return out
+}
+
+func joinPtrTargets(a, b map[string]bool) map[string]bool {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(a)+len(b))
+	for target := range a {
+		out[target] = true
+	}
+	for target := range b {
+		out[target] = true
+	}
+	return out
+}
+
+func ptrTargetsEqual(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for target := range a {
+		if !b[target] {
+			return false
+		}
+	}
+	return true
 }
 
 func cloneParams(params map[types.Object]bool) map[types.Object]bool {
@@ -365,8 +443,8 @@ func (st *flowState) clone() *flowState {
 	for key, v := range st.fields {
 		out.fields[key] = v
 	}
-	for obj, target := range st.ptrs {
-		out.ptrs[obj] = target
+	for obj, targets := range st.ptrs {
+		out.ptrs[obj] = clonePtrTargets(targets)
 	}
 	for key, v := range st.facts {
 		out.facts[key] = v
@@ -407,8 +485,17 @@ func (c *checker) joinStates(a, b *flowState, params map[types.Object]bool) *flo
 		out.fields[key] = joinValue(va, vb)
 	}
 	for obj, ta := range a.ptrs {
-		if tb, ok := b.ptrs[obj]; ok && tb == ta {
-			out.ptrs[obj] = ta
+		joined := joinPtrTargets(ta, b.ptrs[obj])
+		if len(joined) > 0 {
+			out.ptrs[obj] = joined
+		}
+	}
+	for obj, tb := range b.ptrs {
+		if _, ok := a.ptrs[obj]; ok {
+			continue
+		}
+		if joined := clonePtrTargets(tb); len(joined) > 0 {
+			out.ptrs[obj] = joined
 		}
 	}
 	for key, va := range a.facts {
@@ -506,7 +593,8 @@ func statesEqual(a, b *flowState) bool {
 		}
 	}
 	for obj, ta := range a.ptrs {
-		if tb, ok := b.ptrs[obj]; !ok || ta != tb {
+		tb, ok := b.ptrs[obj]
+		if !ok || !ptrTargetsEqual(ta, tb) {
 			return false
 		}
 	}
@@ -578,16 +666,11 @@ func (c *checker) applyTypeBounds(v value, t types.Type) value {
 }
 
 func clampToBounds(v value, lo, hi int64) value {
-	if v.lo == negInf && v.hi == posInf {
+	// Go integer arithmetic wraps modulo the concrete type width. If the
+	// mathematical interval can leave the target range, the wrapped result can
+	// occupy the full type range, so widen instead of clipping the endpoint.
+	if v.lo < lo || v.hi > hi || v.lo > hi || v.hi < lo || v.lo > v.hi {
 		return value{tainted: v.tainted, lo: lo, hi: hi}
-	}
-	if v.lo > hi || v.hi < lo {
-		return value{tainted: v.tainted, lo: lo, hi: hi}
-	}
-	v.lo = maxEndpoint(v.lo, lo)
-	v.hi = minEndpoint(v.hi, hi)
-	if v.lo > v.hi {
-		v.lo, v.hi = lo, hi
 	}
 	return v
 }
@@ -700,16 +783,50 @@ func (c *checker) newObjectKey(obj types.Object) string {
 
 func (c *checker) ptrTargetKey(obj types.Object, st *flowState) (string, types.Object, bool) {
 	if st != nil {
-		if target, ok := st.ptrs[obj]; ok {
-			root := c.keyRoots[target]
-			if root == nil {
-				root = obj
+		if targets, ok := st.ptrs[obj]; ok {
+			if len(targets) != 1 {
+				return "", nil, false
 			}
-			return target, root, true
+			for target := range targets {
+				root := c.keyRoots[target]
+				if root == nil {
+					root = obj
+				}
+				return target, root, true
+			}
 		}
 	}
 	c.registerKey(varKey(obj), obj)
 	return varKey(obj), obj, true
+}
+
+func (c *checker) constantIntExpr(expr ast.Expr) (int64, bool) {
+	expr = unwrapParens(expr)
+	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return 0, false
+	}
+	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
+		if tv.Value.Kind() == constant.Int {
+			if n, ok := constant.Int64Val(tv.Value); ok {
+				return n, true
+			}
+		}
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		if con, ok := c.objectForIdent(id).(*types.Const); ok && con != nil && con.Val() != nil && con.Val().Kind() == constant.Int {
+			if n, ok := constant.Int64Val(con.Val()); ok {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (c *checker) indexAccessKey(baseKey string, index ast.Expr) (string, bool) {
+	if n, ok := c.constantIntExpr(index); ok {
+		return fmt.Sprintf("%s[%d]", baseKey, n), true
+	}
+	return baseKey + "[]", false
 }
 
 func (c *checker) exprLocKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
@@ -729,7 +846,7 @@ func (c *checker) exprLocKey(expr ast.Expr, st *flowState, params map[types.Obje
 		if !ok {
 			return "", nil, false
 		}
-		key := baseKey + "[]"
+		key, _ := c.indexAccessKey(baseKey, e.Index)
 		c.registerKey(key, root)
 		return key, root, true
 	case *ast.StarExpr:
@@ -767,28 +884,47 @@ func (c *checker) selectorKey(sel *ast.SelectorExpr, st *flowState, params map[t
 	return key, root, true
 }
 
-func (c *checker) starKey(star *ast.StarExpr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+func (c *checker) starTargetKeys(star *ast.StarExpr, st *flowState, params map[types.Object]bool) ([]string, types.Object, bool) {
 	if star == nil {
-		return "", nil, false
+		return nil, nil, false
 	}
 	x := unwrapParens(star.X)
 	if id, ok := x.(*ast.Ident); ok {
-		if obj := c.objectForIdent(id); obj != nil {
-			if target, ok := st.ptrs[obj]; ok {
-				root := c.keyRoots[target]
+		if obj := c.objectForIdent(id); obj != nil && st != nil {
+			if targets, ok := st.ptrs[obj]; ok && len(targets) > 0 {
+				keys := make([]string, 0, len(targets))
+				for target := range targets {
+					keys = append(keys, target)
+				}
+				root := c.keyRoots[keys[0]]
 				if root == nil {
 					root = obj
 				}
-				return target, root, true
+				return keys, root, true
 			}
 		}
 	}
 	key, root, ok := c.exprLocKey(x, st, params)
 	if !ok {
-		return "", nil, false
+		return nil, nil, false
 	}
 	c.registerKey(key, root)
-	return key, root, true
+	return []string{key}, root, true
+}
+
+func (c *checker) starKey(star *ast.StarExpr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	keys, root, ok := c.starTargetKeys(star, st, params)
+	if !ok || len(keys) != 1 {
+		return "", nil, false
+	}
+	return keys[0], root, true
+}
+
+func (c *checker) keyRoot(key string, fallback types.Object) types.Object {
+	if root := c.keyRoots[key]; root != nil {
+		return root
+	}
+	return fallback
 }
 
 func (c *checker) fieldPathByIndex(t types.Type, index []int) ([]*types.Var, bool) {
@@ -1035,10 +1171,39 @@ func (c *checker) walkAssign(stmt *ast.AssignStmt, st *flowState, params map[typ
 	for i := range stmt.Lhs {
 		lhsVal := c.classify(stmt.Lhs[i], st, params)
 		rhsVal := c.classify(stmt.Rhs[i], st, params)
-		out := combineArithValues(lhsVal, rhsVal)
+		out := c.applyBinaryOp(compoundBinaryOp(stmt.Tok), lhsVal, rhsVal)
 		c.assignValueToTarget(stmt.Lhs[i], out, st, params)
 	}
 	return st
+}
+
+func compoundBinaryOp(tok token.Token) token.Token {
+	switch tok {
+	case token.ADD_ASSIGN:
+		return token.ADD
+	case token.SUB_ASSIGN:
+		return token.SUB
+	case token.MUL_ASSIGN:
+		return token.MUL
+	case token.QUO_ASSIGN:
+		return token.QUO
+	case token.REM_ASSIGN:
+		return token.REM
+	case token.AND_ASSIGN:
+		return token.AND
+	case token.OR_ASSIGN:
+		return token.OR
+	case token.XOR_ASSIGN:
+		return token.XOR
+	case token.SHL_ASSIGN:
+		return token.SHL
+	case token.SHR_ASSIGN:
+		return token.SHR
+	case token.AND_NOT_ASSIGN:
+		return token.AND_NOT
+	default:
+		return token.ILLEGAL
+	}
 }
 
 // walkAssignRHS evaluates an assignment RHS and handles closure/pointer/struct
@@ -1161,17 +1326,21 @@ func (c *checker) assignPointerVar(obj *types.Var, rhs ast.Expr, st *flowState, 
 	if lit, ok := compositeExpr(rhs); ok {
 		newKey := c.newObjectKey(obj)
 		c.resetFieldsPrefix(st, newKey, obj)
-		st.ptrs[obj] = newKey
+		st.ptrs[obj] = map[string]bool{newKey: true}
 		st.vars[obj] = value{}
 		c.invalidateFactsKey(st, varKey(obj))
 		c.initCompositeLiteral(newKey, obj, lit, st, params)
 		return
 	}
-	if target, root, ok := c.pointerTargetFromExpr(rhs, st, params); ok {
-		st.ptrs[obj] = target
+	if targets, root, ok := c.pointerTargetsFromExpr(rhs, st, params); ok && len(targets) > 0 {
+		set := make(map[string]bool, len(targets))
+		for _, target := range targets {
+			set[target] = true
+			c.registerKey(target, root)
+		}
+		st.ptrs[obj] = set
 		st.vars[obj] = value{}
 		c.invalidateFactsKey(st, varKey(obj))
-		c.registerKey(target, root)
 		return
 	}
 	delete(st.ptrs, obj)
@@ -1180,21 +1349,41 @@ func (c *checker) assignPointerVar(obj *types.Var, rhs ast.Expr, st *flowState, 
 	c.invalidateFactsKey(st, varKey(obj))
 }
 
-func (c *checker) pointerTargetFromExpr(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+func (c *checker) pointerTargetsFromExpr(expr ast.Expr, st *flowState, params map[types.Object]bool) ([]string, types.Object, bool) {
 	expr = unwrapParens(expr)
 	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.AND {
-		return c.exprLocKey(un.X, st, params)
+		key, root, ok := c.exprLocKey(un.X, st, params)
+		if !ok {
+			return nil, nil, false
+		}
+		return []string{key}, root, true
 	}
 	if id, ok := expr.(*ast.Ident); ok {
 		obj := c.objectForIdent(id)
 		if v, ok := obj.(*types.Var); ok && v != nil {
-			return c.ptrTargetKey(v, st)
+			if st != nil {
+				if targets, ok := st.ptrs[v]; ok && len(targets) > 0 {
+					keys := make([]string, 0, len(targets))
+					for target := range targets {
+						keys = append(keys, target)
+					}
+					root := c.keyRoot(keys[0], v)
+					return keys, root, true
+				}
+			}
+			key, root, ok := c.ptrTargetKey(v, st)
+			if ok {
+				return []string{key}, root, true
+			}
 		}
 	}
 	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		return c.selectorKey(sel, st, params)
+		key, root, ok := c.selectorKey(sel, st, params)
+		if ok {
+			return []string{key}, root, true
+		}
 	}
-	return "", nil, false
+	return nil, nil, false
 }
 
 func (c *checker) structSourceKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
@@ -1380,21 +1569,30 @@ func (c *checker) assignValueToTarget(lhs ast.Expr, val value, st *flowState, pa
 		}
 		c.storeStorage(st, key, root, fieldType, val)
 	case *ast.StarExpr:
-		key, root, ok := c.starKey(target, st, params)
-		if !ok {
+		keys, root, ok := c.starTargetKeys(target, st, params)
+		if !ok || len(keys) == 0 {
 			return
 		}
 		fieldType := types.Type(nil)
 		if c.pass.TypesInfo != nil {
 			fieldType = c.pass.TypesInfo.TypeOf(target)
 		}
-		c.storeStorage(st, key, root, fieldType, val)
+		if len(keys) == 1 {
+			c.storeStorage(st, keys[0], c.keyRoot(keys[0], root), fieldType, val)
+			return
+		}
+		for _, key := range keys {
+			targetRoot := c.keyRoot(key, root)
+			existing := c.lookupStorage(st, key, targetRoot, fieldType, params)
+			weak := joinValue(existing, c.applyTypeBounds(val, fieldType))
+			c.storeStorage(st, key, targetRoot, fieldType, weak)
+		}
 	case *ast.IndexExpr:
 		baseKey, root, ok := c.exprLocKey(target.X, st, params)
 		if !ok {
 			return
 		}
-		key := baseKey + "[]"
+		key, _ := c.indexAccessKey(baseKey, target.Index)
 		c.registerKey(key, root)
 		c.storeStorage(st, key, root, c.pass.TypesInfo.TypeOf(target), val)
 	}
@@ -1592,7 +1790,44 @@ func (c *checker) isRefinable(expr ast.Expr) bool {
 	case *ast.CallExpr:
 		return c.pass != nil && c.pass.TypesInfo != nil && c.pass.TypesInfo.Types[unwrapParens(typed.Fun)].IsType() && len(typed.Args) == 1
 	case *ast.UnaryExpr:
-		return typed.Op != token.AND
+		return typed.Op != token.AND && typed.Op != token.ARROW
+	}
+	return false
+}
+
+func isPureFactExpr(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	expr = unwrapParens(expr)
+	switch e := expr.(type) {
+	case *ast.Ident, *ast.BasicLit:
+		return true
+	case *ast.SelectorExpr:
+		return isPureFactExpr(e.X)
+	case *ast.IndexExpr:
+		return isPureFactExpr(e.X) && isPureFactExpr(e.Index)
+	case *ast.StarExpr:
+		return isPureFactExpr(e.X)
+	case *ast.SliceExpr:
+		return isPureFactExpr(e.X)
+	case *ast.BinaryExpr:
+		return isPureFactExpr(e.X) && isPureFactExpr(e.Y)
+	case *ast.UnaryExpr:
+		if e.Op == token.ARROW || e.Op == token.AND {
+			return false
+		}
+		return isPureFactExpr(e.X)
+	case *ast.CallExpr:
+		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
+			return false
+		}
+		if _, ok := e.Fun.(*ast.Ident); !ok {
+			if _, ok := e.Fun.(*ast.SelectorExpr); !ok {
+				return false
+			}
+		}
+		return isPureFactExpr(e.Args[0])
 	}
 	return false
 }
@@ -1744,7 +1979,10 @@ func (c *checker) storageSubject(subject ast.Expr, st *flowState, params map[typ
 		if !ok {
 			return "", nil, nil, false
 		}
-		key := baseKey + "[]"
+		key, stable := c.indexAccessKey(baseKey, e.Index)
+		if !stable {
+			return "", nil, nil, false
+		}
 		c.registerKey(key, root)
 		var t types.Type
 		if c.pass != nil && c.pass.TypesInfo != nil {
@@ -2404,6 +2642,8 @@ func (c *checker) classify(expr ast.Expr, st *flowState, params map[types.Object
 		return c.classifySelector(typed, st, params)
 	case *ast.IndexExpr:
 		return c.classifyIndex(typed, st, params)
+	case *ast.SliceExpr:
+		return c.classifySliceExpr(typed, st, params)
 	case *ast.StarExpr:
 		return c.classifyStar(typed, st, params)
 	case *ast.UnaryExpr:
@@ -2543,22 +2783,47 @@ func (c *checker) classifyIndex(expr *ast.IndexExpr, st *flowState, params map[t
 	if !ok {
 		return value{}
 	}
-	key := baseKey + "[]"
+	key, _ := c.indexAccessKey(baseKey, expr.Index)
 	c.registerKey(key, root)
 	val := c.lookupStorage(st, key, root, c.typeOf(expr), params)
 	return c.applyTypeBounds(val, c.typeOf(expr))
+}
+
+func (c *checker) classifySliceExpr(expr *ast.SliceExpr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil {
+		return value{}
+	}
+	base := c.classify(expr.X, st, params)
+	if base.tainted {
+		return unboundedValue(true)
+	}
+	return value{}
 }
 
 func (c *checker) classifyStar(expr *ast.StarExpr, st *flowState, params map[types.Object]bool) value {
 	if expr == nil {
 		return value{}
 	}
-	key, root, ok := c.starKey(expr, st, params)
-	if !ok {
+	keys, root, ok := c.starTargetKeys(expr, st, params)
+	if !ok || len(keys) == 0 {
 		return c.applyTypeBounds(value{}, c.typeOf(expr))
 	}
-	val := c.lookupStorage(st, key, root, c.typeOf(expr), params)
-	return c.applyTypeBounds(val, c.typeOf(expr))
+	if len(keys) == 1 {
+		val := c.lookupStorage(st, keys[0], c.keyRoot(keys[0], root), c.typeOf(expr), params)
+		return c.applyTypeBounds(val, c.typeOf(expr))
+	}
+	var joined value
+	first := true
+	for _, key := range keys {
+		val := c.lookupStorage(st, key, c.keyRoot(key, root), c.typeOf(expr), params)
+		if first {
+			joined = val
+			first = false
+		} else {
+			joined = joinValue(joined, val)
+		}
+	}
+	return c.applyTypeBounds(joined, c.typeOf(expr))
 }
 
 func (c *checker) classifyUnary(expr *ast.UnaryExpr, st *flowState, params map[types.Object]bool) value {
@@ -2630,38 +2895,37 @@ func (c *checker) classifyBinary(bin *ast.BinaryExpr, st *flowState, params map[
 	}
 	l := c.classify(bin.X, st, params)
 	r := c.classify(bin.Y, st, params)
-	var out value
-	switch bin.Op {
-	case token.ADD:
-		out = addValues(l, r)
-	case token.SUB:
-		out = subValues(l, r)
-	case token.MUL:
-		out = mulValues(l, r)
-	case token.QUO:
-		out = divValues(l, r)
-	case token.REM:
-		out = remValues(l, r)
-	case token.AND:
-		out = andValues(l, r)
-	case token.OR:
-		out = orValues(l, r)
-	case token.XOR:
-		out = xorValues(l, r)
-	case token.AND_NOT:
-		out = andNotValues(l, r)
-	case token.SHL:
-		out = shlValues(l, r)
-	case token.SHR:
-		out = shrValues(l, r)
-	default:
-		out = unboundedValue(l.tainted || r.tainted)
-	}
+	out := c.applyBinaryOp(bin.Op, l, r)
 	return c.applyTypeBounds(out, c.typeOf(bin))
 }
 
-func combineArithValues(a, b value) value {
-	return addValues(a, b)
+func (c *checker) applyBinaryOp(op token.Token, l, r value) value {
+	switch op {
+	case token.ADD:
+		return addValues(l, r)
+	case token.SUB:
+		return subValues(l, r)
+	case token.MUL:
+		return mulValues(l, r)
+	case token.QUO:
+		return divValues(l, r)
+	case token.REM:
+		return remValues(l, r)
+	case token.AND:
+		return andValues(l, r)
+	case token.OR:
+		return orValues(l, r)
+	case token.XOR:
+		return xorValues(l, r)
+	case token.AND_NOT:
+		return andNotValues(l, r)
+	case token.SHL:
+		return shlValues(l, r)
+	case token.SHR:
+		return shrValues(l, r)
+	default:
+		return unboundedValue(l.tainted || r.tainted)
+	}
 }
 
 func clampBig(x *big.Int) int64 {
@@ -2967,27 +3231,67 @@ func (c *checker) classifyConversion(call *ast.CallExpr, st *flowState, params m
 		return value{}
 	}
 	if tp, ok := types.Unalias(target).(*types.TypeParam); ok {
-		if okInt, narrow, lo, hi := c.integerTypeParamBounds(tp); okInt {
-			if narrow {
-				return value{tainted: srcVal.tainted, lo: lo, hi: hi}
-			}
-			return c.applyTypeBounds(srcVal, target)
+		terms, ok := c.constraintTerms(tp)
+		if !ok || len(terms) == 0 {
+			return srcVal
 		}
-		return value{}
+		var joined value
+		first := true
+		for _, term := range terms {
+			b, ok := types.Unalias(term).Underlying().(*types.Basic)
+			if !ok || b.Info()&types.IsInteger == 0 {
+				return unboundedValue(srcVal.tainted)
+			}
+			v := c.convertValueToBasic(srcVal, b)
+			if first {
+				joined = v
+				first = false
+			} else {
+				joined = joinValue(joined, v)
+			}
+		}
+		if first {
+			return unboundedValue(srcVal.tainted)
+		}
+		return joined
 	}
 	basic, ok := c.basicType(target)
-	if !ok || basic.Info()&types.IsInteger == 0 {
-		if _, ok := c.basicType(target); ok {
-			return c.applyTypeBounds(srcVal, target)
-		}
+	if !ok {
 		return srcVal
 	}
-	out := srcVal
-	if basic.Info()&types.IsUnsigned != 0 && (srcVal.lo == negInf || srcVal.lo < 0) {
-		out.lo = 0
-		out.hi = posInf
+	if basic.Info()&types.IsInteger == 0 {
+		return c.applyTypeBounds(srcVal, target)
 	}
-	return c.applyTypeBounds(out, target)
+	return c.convertValueToBasic(srcVal, basic)
+}
+
+func (c *checker) convertValueToBasic(src value, b *types.Basic) value {
+	if b == nil || b.Info()&types.IsInteger == 0 {
+		return src
+	}
+	taint := src.tainted
+	switch b.Kind() {
+	case types.Int8, types.Int16, types.Int32:
+		lo, hi, _ := basicBounds(b.Kind())
+		if src.lo < lo || src.hi > hi || src.lo > src.hi {
+			return value{tainted: taint, lo: lo, hi: hi}
+		}
+		return value{tainted: taint, lo: src.lo, hi: src.hi}
+	case types.Uint8, types.Uint16, types.Uint32:
+		lo, hi, _ := basicBounds(b.Kind())
+		if src.lo < lo || src.hi > hi || src.lo > src.hi {
+			return value{tainted: taint, lo: lo, hi: hi}
+		}
+		return value{tainted: taint, lo: src.lo, hi: src.hi}
+	case types.Int, types.Int64:
+		return value{tainted: taint, lo: src.lo, hi: src.hi}
+	case types.Uint, types.Uintptr, types.Uint64:
+		if src.lo < 0 || src.lo > src.hi {
+			return value{tainted: taint, lo: 0, hi: posInf}
+		}
+		return value{tainted: taint, lo: src.lo, hi: src.hi}
+	}
+	return value{tainted: taint, lo: src.lo, hi: src.hi}
 }
 
 func (c *checker) classifyMin(args []ast.Expr, st *flowState, params map[types.Object]bool) value {
@@ -3069,6 +3373,9 @@ func (c *checker) exprFactKey(expr ast.Expr, st *flowState, params map[types.Obj
 		return "", nil, false
 	}
 	expr = unwrapParens(expr)
+	if !isPureFactExpr(expr) {
+		return "", nil, false
+	}
 	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
 		return "const:" + tv.Value.ExactString(), map[string]bool{}, true
 	}
@@ -3091,7 +3398,10 @@ func (c *checker) exprFactKey(expr ast.Expr, st *flowState, params map[types.Obj
 		if !ok {
 			return "", nil, false
 		}
-		key := baseKey + "[]"
+		key, stable := c.indexAccessKey(baseKey, e.Index)
+		if !stable {
+			return "", nil, false
+		}
 		return "e:" + key, map[string]bool{key: true}, true
 	case *ast.StarExpr:
 		key, _, ok := c.starKey(e, st, params)
