@@ -14,6 +14,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
@@ -53,7 +54,8 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		putvaluefield.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
-		testportability.Analyzer,
+		test_build_windows_exe.Analyzer,
+		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,
 		urlqueryerr.Analyzer,

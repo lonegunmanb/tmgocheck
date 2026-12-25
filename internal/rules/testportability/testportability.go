@@ -30,6 +30,9 @@ type Config struct {
 	AllowedDirs []string
 	// AllowedHelpers lists function names whose bodies are exempt from checks.
 	AllowedHelpers []string
+	// DisableGoBuildCheck skips the legacy go build -o suffix check when the
+	// dedicated test_build_windows_exe rule owns that diagnostic.
+	DisableGoBuildCheck bool
 }
 
 // Analyzer reports non-portable os.MkdirTemp and go build -o usage in tests.
@@ -46,21 +49,23 @@ func NewAnalyzer(config Config) *analysis.Analyzer {
 	}
 	analyzer.Flags.StringVar(&allowedDirs, "allow-dirs", allowedDirs, "comma-separated relative directories permitted in os.MkdirTemp")
 	analyzer.Flags.StringVar(&allowedHelpers, "allow-helpers", allowedHelpers, "comma-separated helper function names exempt from checks")
+	disableGoBuildCheck := config.DisableGoBuildCheck
 	analyzer.Run = func(pass *analysis.Pass) (any, error) {
-		return run(pass, parseList(allowedDirs), parseList(allowedHelpers))
+		return run(pass, parseList(allowedDirs), parseList(allowedHelpers), disableGoBuildCheck)
 	}
 
 	return analyzer
 }
 
 type checker struct {
-	pass           *analysis.Pass
-	allowedDirs    []string
-	allowedHelpers map[string]bool
-	reported       map[token.Pos]bool
+	pass                *analysis.Pass
+	allowedDirs         []string
+	allowedHelpers      map[string]bool
+	reported            map[token.Pos]bool
+	disableGoBuildCheck bool
 }
 
-func run(pass *analysis.Pass, allowedDirs, allowedHelpers []string) (any, error) {
+func run(pass *analysis.Pass, allowedDirs, allowedHelpers []string, disableGoBuildCheck bool) (any, error) {
 	if pass == nil || pass.TypesInfo == nil || pass.Fset == nil {
 		return nil, nil
 	}
@@ -69,10 +74,11 @@ func run(pass *analysis.Pass, allowedDirs, allowedHelpers []string) (any, error)
 		return nil, nil
 	}
 	c := &checker{
-		pass:           pass,
-		allowedDirs:    normalizeAllowedDirs(allowedDirs),
-		allowedHelpers: stringSet(allowedHelpers),
-		reported:       make(map[token.Pos]bool),
+		pass:                pass,
+		allowedDirs:         normalizeAllowedDirs(allowedDirs),
+		allowedHelpers:      stringSet(allowedHelpers),
+		reported:            make(map[token.Pos]bool),
+		disableGoBuildCheck: disableGoBuildCheck,
 	}
 	insp.Preorder([]ast.Node{(*ast.File)(nil)}, func(node ast.Node) {
 		file, ok := node.(*ast.File)
@@ -156,7 +162,7 @@ func (c *checker) checkCall(call *ast.CallExpr, stack []ast.Node, excludeWindows
 	if c.isMkdirTempCall(call) {
 		c.checkMkdirTemp(call)
 	}
-	if !excludeWindows && c.isGoBuildCall(call) {
+	if !c.disableGoBuildCheck && !excludeWindows && c.isGoBuildCall(call) {
 		state := c.stateFromAncestors(stack)
 		if !state.nonWindows {
 			c.checkGoBuild(call)
