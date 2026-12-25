@@ -15,6 +15,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_long_sleep"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_unconditional_line1_skip"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
@@ -26,7 +27,8 @@ import (
 // Config holds per-rule configuration supplied by plugin settings or callers
 // constructing the analyzer registry programmatically.
 type Config struct {
-	LayerDAG layerdag.Config `json:"layerdag"`
+	LayerDAG        layerdag.Config           `json:"layerdag"`
+	TestNoLongSleep test_no_long_sleep.Config `json:"test_no_long_sleep"`
 }
 
 // Analyzers validates and returns a copy of the registered analyzer list using
@@ -39,6 +41,9 @@ func Analyzers() ([]*analysis.Analyzer, error) {
 // the registered analyzer list configured accordingly.
 func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 	if err := config.LayerDAG.Validate(); err != nil {
+		return nil, err
+	}
+	if err := config.TestNoLongSleep.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -56,6 +61,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		test_build_windows_exe.Analyzer,
+		test_no_long_sleep.NewAnalyzer(config.TestNoLongSleep),
 		test_no_unconditional_line1_skip.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,

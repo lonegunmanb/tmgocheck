@@ -5,6 +5,7 @@ import (
 	"github.com/golangci/plugin-module-register/register"
 	"github.com/lonegunmanb/tmgocheck/internal/rules"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_long_sleep"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -15,17 +16,19 @@ func init() {
 }
 
 type settings struct {
-	LayerDAG       *layerdag.Config `json:"layerdag,omitempty"`
-	Rules          *rulesSettings   `json:"rules,omitempty"`
-	Layers         [][]string       `json:"layers,omitempty"`
-	Exempt         []string         `json:"exempt,omitempty"`
-	ExemptAsync    []string         `json:"exemptAsync,omitempty"`
-	ExemptPackages []string         `json:"exemptPackages,omitempty"`
-	ExemptSymbols  []string         `json:"exemptSymbols,omitempty"`
+	LayerDAG        *layerdag.Config           `json:"layerdag,omitempty"`
+	TestNoLongSleep *test_no_long_sleep.Config `json:"test_no_long_sleep,omitempty"`
+	Rules           *rulesSettings             `json:"rules,omitempty"`
+	Layers          [][]string                 `json:"layers,omitempty"`
+	Exempt          []string                   `json:"exempt,omitempty"`
+	ExemptAsync     []string                   `json:"exemptAsync,omitempty"`
+	ExemptPackages  []string                   `json:"exemptPackages,omitempty"`
+	ExemptSymbols   []string                   `json:"exemptSymbols,omitempty"`
 }
 
 type rulesSettings struct {
-	LayerDAG *layerdag.Config `json:"layerdag,omitempty"`
+	LayerDAG        *layerdag.Config           `json:"layerdag,omitempty"`
+	TestNoLongSleep *test_no_long_sleep.Config `json:"test_no_long_sleep,omitempty"`
 }
 
 type plugin struct {
@@ -39,7 +42,10 @@ func New(rawSettings any) (register.LinterPlugin, error) {
 		return nil, err
 	}
 
-	config := rules.Config{LayerDAG: decoded.layerDAGConfig()}
+	config := rules.Config{
+		LayerDAG:        decoded.layerDAGConfig(),
+		TestNoLongSleep: decoded.testNoLongSleepConfig(),
+	}
 	if _, err := rules.AnalyzersWithConfig(config); err != nil {
 		return nil, err
 	}
@@ -69,6 +75,18 @@ func (s settings) layerDAGConfig() layerdag.Config {
 	}
 	if s.ExemptSymbols != nil {
 		config.ExemptSymbols = s.ExemptSymbols
+	}
+
+	return config
+}
+
+func (s settings) testNoLongSleepConfig() test_no_long_sleep.Config {
+	var config test_no_long_sleep.Config
+	if s.Rules != nil && s.Rules.TestNoLongSleep != nil {
+		config = *s.Rules.TestNoLongSleep
+	}
+	if s.TestNoLongSleep != nil {
+		config = *s.TestNoLongSleep
 	}
 
 	return config

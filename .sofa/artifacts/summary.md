@@ -1,22 +1,20 @@
 ## Implementation
 
-- Implemented the `test_build_windows_exe` analyzer under `internal/rules/test_build_windows_exe/` with dedicated helpers for reachability, build headers, and output classification.
-  - Detects `os/exec` `Command`/`CommandContext` calls in `*_test.go` files (including aliased imports) that run `go build` with `-o`/`--o` and a statically known output missing `.exe`.
-  - Evaluates call-specific Windows reachability instead of a function-wide GOOS scan: enclosing branches, switch cases, preceding terminating statements, immutable local boolean/string aliases, package-level constants derived from `runtime.GOOS` (resolved to initializers before go/types host folding), `runtime.GOOS` comparisons, and testing terminators (`Skip`, `Fatal`, `FailNow`, etc.).
-  - Treats switch defaults conservatively: a default clause is suppressed only when a non-default case is proven to match on Windows, unknown cases remain reachable, and fallthrough paths to default are honored.
-  - Matches Go build-header semantics using the active `//go:build` expression when present, otherwise only validly separated legacy `+build` constraints, reading source through `analysis.Pass.ReadFile` for overlays.
-  - Evaluates constraints with known target tags and conservative unknown/custom tags, and propagates tags enabled via `GOFLAGS=-tags=...`, so cross-platform tests loaded with custom tags remain Windows-buildable while constraints such as `integration && !windows` or `linux` still exclude.
-  - Enumerates supported Windows architectures (`386`, `amd64`, `arm64`) and requires one target satisfying both filename filters and effective build constraints.
-  - Resolves immutable single-definition local output initializers, normalizes `filepath.Join` components (including `.`/`..`), handles inline `-o=` concatenations, `os.DevNull`, and uses the effective final `-buildmode` for non-executable suppression.
-  - Skips generated files (`ast.IsGenerated`), non-test files, and files not buildable on Windows.
-- Added analysistest fixtures for positive/negative/generated/non-test behavior plus dedicated regression packages: `goos`, `buildheader`, `archmatch`, `buildmode`, `outputlocals`, `goosconst`, and `switchdefault`; added build-header/custom-tag/architecture unit tests and direct analyzer regression tests for custom build tags (with Windows `go list` verification), switch default reachability, and package-constant GOOS handling under both `GOOS=linux` and `GOOS=windows`.
-- Registered the rule in `internal/rules/registry.go` (CLI and plugin), with `testportability` configured with `DisableGoBuildCheck: true` in the default suite so exactly one suffix diagnostic is emitted while its `os.MkdirTemp` check remains active. Added default-registry duplicate-diagnostic regression coverage in `internal/rules/registry_test.go`.
-- Updated `README.md` and `README.zh-CN.md` rule descriptions for call-specific Windows reachability, package constants, custom build tags, and the default registration split.
+- Added the `test_no_long_sleep` analyzer under `internal/rules/test_no_long_sleep/`.
+  - Inspects `time.Sleep(d)` calls in physical `*_test.go` files, skipping generated files via `ast.IsGenerated` and using `PositionFor(..., false)` so `//line` directives cannot bypass test-file filtering.
+  - Resolves compile-time constant duration expressions through `go/types` (`500 * time.Millisecond`, `2 * time.Second`, `time.Second`, `time.Second / 4`, local/package constants, duration conversions, and aliased or dot imports), while ignoring non-constant variables, parameters, and computed values.
+  - Reports when the constant duration is `>= 250ms` by default (`DefaultThreshold`), with an actionable diagnostic naming the duration and threshold.
+  - Supports configuration through `Config{Threshold}`, the analyzer `threshold` flag (`-test_no_long_sleep.threshold=...` in the standalone multichecker), and plugin settings (`test_no_long_sleep.threshold`, accepting duration strings or nanoseconds), validating non-negative/positive thresholds.
+- Added comprehensive `analysistest` fixtures:
+  - `positive`: milliseconds/seconds, exact 250ms boundary, nanoseconds, local/package constants, constant expressions, duration/float/alias conversions, parenthesized/unary-plus/division/microsecond expressions, subtests, goroutines, defers, loops, multiple calls, helpers, aliased imports, and dot imports.
+  - `negative`: short sleeps (`10ms`, `50ms`, `249ms`, `249999999ns`, `999us`, `999*250us`, zero, negative), untyped nanoseconds, short expressions/constants/conversions, non-constant variables/package vars/parameters/computed values, custom `Sleep` methods, shadowed `time`, and other functions.
+  - `generated`, `lined` (`//line` directive), `nontest` (production code), and `threshold` (custom 100ms configuration).
+  - Unit tests for `Config.Validate`, JSON unmarshalling (duration string/nanoseconds/invalid/unknown), non-positive threshold flag errors, and missing/incomplete type information.
+- Registered `test_no_long_sleep` in `internal/rules/registry.go` in sorted order (shared by the CLI multichecker and golangci-lint plugin), added plugin exposure/settings/invalid-settings tests in `plugin_test.go`, and documented the rule and threshold configuration in both `README.md` and `README.zh-CN.md`.
 
 ## Verification
 
 - `CGO_ENABLED=0 go vet ./...` — passed.
-- `go test -race -count=1 ./...` — passed.
-- `golangci-lint run --new-from-rev HEAD^ ./...` — 0 issues.
-- QC Round 1 blocker repro scripts passed: `r1_goos_guard.sh`, `r1_tag_header.sh`, `r1_tag_arch.sh`, `r1_output_locals.sh`, `r1_buildmode_override.sh`, `r1_duplicate.sh` (plus optional `r1_join_cleaning.sh`).
-- QC Round 2 blocker repro scripts passed: `r2_custom_build_tag.sh`, `r2_switch_default.sh`, `r2_goos_const_alias.sh`.
+- `go test -race -count=1 ./...` — passed, including `internal/rules/test_no_long_sleep`, registry, and plugin tests.
+- `golangci-lint run ./internal/rules/test_no_long_sleep/... .` — 0 issues.
+- `gofmt -l` on all new and modified Go files — clean.

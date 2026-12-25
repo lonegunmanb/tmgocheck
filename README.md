@@ -39,6 +39,7 @@ update both inventories.
 | `shallow_clone_alias` | Flags `Clone` methods that leave slice, map, pointer, or nested reference fields aliased to the receiver, including shallow container element copies made with `slices.Clone`, `maps.Clone`, or `append([]E(nil), src...)` | Stable |
 | `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
 | `test_build_windows_exe` | Flags tests that invoke `exec.Command` or `exec.CommandContext` with `go build -o` and a statically known output path missing the Windows `.exe` suffix unless each call is proven unreachable on Windows through enclosing branch conditions, immutable local aliases or package constants, or terminating testing calls, or the file has an effective non-Windows build constraint (including custom build tags) | Stable |
+| `test_no_long_sleep` | Flags `time.Sleep` calls in `*_test.go` files whose compile-time constant duration is at least 250ms (configurable via the `threshold` flag or plugin settings), encouraging synchronization or polling instead of long sleeps | Stable |
 | `test_no_unconditional_line1_skip` | Flags `Test*` functions and `t.Run` subtest closures whose first substantive statement (after leading `t.Parallel()` and `t.Helper()` calls) unconditionally calls `t.Skip`, `t.Skipf`, or `t.SkipNow`; environment-gated skips and post-setup `PENDING_IMPL` skips are allowed | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp`; its legacy `go build -o` suffix check is disabled in the default registry because `test_build_windows_exe` owns that diagnostic, but remains available when the analyzer is constructed standalone | Stable |
 | `testreinvoke` | Flags references inside function bodies that invoke or pass a package-level `func TestXxx(*testing.T)` test function from the same package (direct calls, `t.Run` callbacks, or table-driven function values), advising extraction into an unexported helper instead | Stable |
@@ -76,6 +77,27 @@ Package patterns support prefix and glob matching. Exempt patterns may match
 packages or qualified symbols (`package/path.Symbol`, `package/path.Type.Method`).
 The standalone checker exposes the same settings through analyzer flags such as
 `-layerdag.layers`, `-layerdag.exempt-async`, `-layerdag.exempt-symbols`.
+
+## Configuring test_no_long_sleep
+
+`test_no_long_sleep` reports compile-time constant `time.Sleep` durations at or
+above `250ms` in test files. Override the threshold through plugin settings:
+
+```yaml
+linters:
+  settings:
+    custom:
+      tmgocheck:
+        type: module
+        description: Project-specific Go lint rules for sofa, r42, and erya.
+        original-url: github.com/lonegunmanb/tmgocheck
+        settings:
+          test_no_long_sleep:
+            threshold: 500ms
+```
+
+The standalone checker accepts the same setting as
+`-test_no_long_sleep.threshold=500ms`.
 
 ## Repository layout
 

@@ -260,6 +260,70 @@ func TestPluginExposesTestNoUnconditionalLine1Skip(t *testing.T) {
 	t.Fatal("plugin did not expose test_no_unconditional_line1_skip analyzer")
 }
 
+func TestPluginExposesTestNoLongSleep(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "test_no_long_sleep" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose test_no_long_sleep analyzer")
+}
+
+func TestPluginTestNoLongSleepSettings(t *testing.T) {
+	cases := []map[string]any{
+		{
+			"test_no_long_sleep": map[string]any{"threshold": "100ms"},
+		},
+		{
+			"rules": map[string]any{
+				"test_no_long_sleep": map[string]any{"threshold": "100ms"},
+			},
+		},
+	}
+	for _, settings := range cases {
+		linter, err := New(settings)
+		if err != nil {
+			t.Fatalf("create plugin with test_no_long_sleep settings: %v", err)
+		}
+		analyzers, err := linter.BuildAnalyzers()
+		if err != nil {
+			t.Fatalf("build analyzers: %v", err)
+		}
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "test_no_long_sleep", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		found := false
+		for _, analyzer := range analyzers {
+			if analyzer.Name != "test_no_long_sleep" {
+				continue
+			}
+			found = true
+			analysistest.Run(t, testdata, analyzer, "threshold")
+		}
+		if !found {
+			t.Fatal("plugin did not expose test_no_long_sleep analyzer")
+		}
+	}
+}
+
+func TestPluginRejectsInvalidTestNoLongSleepSettings(t *testing.T) {
+	_, err := New(map[string]any{
+		"test_no_long_sleep": map[string]any{"threshold": "-1ms"},
+	})
+	if err == nil {
+		t.Fatal("New() accepted negative test_no_long_sleep threshold")
+	}
+}
+
 func TestPluginExposesShallowCloneAlias(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {
