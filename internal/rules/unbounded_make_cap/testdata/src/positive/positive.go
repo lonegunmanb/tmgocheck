@@ -169,6 +169,46 @@ func numericShiftLeft(bits uint) []byte {
 	return make([]byte, 0, 1<<bits) // want `unbounded capacity`
 }
 
+type Uint32Req struct {
+	Size uint32
+}
+
+func numericUint32DivBy2(req Uint32Req) []byte {
+	return make([]byte, 0, req.Size/2) // want `unbounded capacity`
+}
+
+func numericUint32ParamDivBy2(size uint32) []byte {
+	return make([]byte, size/2) // want `unbounded length`
+}
+
+func numericInt64UnderflowSub(n int64) []byte {
+	if n > 100 {
+		return nil
+	}
+	return make([]byte, n-1) // want `unbounded length`
+}
+
+func numericInt64UnderflowNeg(n int64) []byte {
+	if n > 100 {
+		return nil
+	}
+	return make([]byte, -n) // want `unbounded length`
+}
+
+func numericInt64UnderflowMul(n int64) []byte {
+	if n > 100 {
+		return nil
+	}
+	return make([]byte, n*2) // want `unbounded length`
+}
+
+func numericUint64UnderflowSub(n uint64) []byte {
+	if n > 100 {
+		return nil
+	}
+	return make([]byte, n-1) // want `unbounded length`
+}
+
 // QC-002 loop flow.
 func loopAfterCounted(n int, ready []bool) []byte {
 	size := 0

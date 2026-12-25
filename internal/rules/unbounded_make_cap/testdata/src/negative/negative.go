@@ -214,6 +214,31 @@ func smallMask(n int) []byte {
 	return make([]byte, n&mask)
 }
 
+type Uint32Req struct {
+	Size uint32
+}
+
+func clampedUint32DivBy2(req Uint32Req) []byte {
+	if req.Size > 1024 {
+		return nil
+	}
+	return make([]byte, 0, req.Size/2)
+}
+
+func clampedInt64Sub(n int64) []byte {
+	if n < 0 || n > 100 {
+		return nil
+	}
+	return make([]byte, n-1)
+}
+
+func clampedUint64Sub(n uint64) []byte {
+	if n == 0 || n > 100 {
+		return nil
+	}
+	return make([]byte, n-1)
+}
+
 // QC-002 loop flow.
 func loopRetryGuarded(n, next, attempts int) {
 	for i := 0; i < attempts && n <= 1024; i++ {

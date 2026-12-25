@@ -808,7 +808,9 @@ func (c *checker) applyTypeBounds(v value, t types.Type) value {
 	case types.Uint32:
 		return clampToBounds(v, 0, 4294967295)
 	case types.Uint, types.Uintptr, types.Uint64:
-		v.lo = maxEndpoint(v.lo, 0)
+		if v.lo < 0 || v.lo > v.hi {
+			return value{tainted: v.tainted, lo: 0, hi: posInf}
+		}
 	}
 	return v
 }
@@ -2240,6 +2242,13 @@ func refineValue(v value, op token.Token, bound value, truth bool) value {
 			if bound.hi != posInf {
 				v.hi = minEndpoint(v.hi, bound.hi)
 			}
+		} else if bound.lo == bound.hi {
+			if v.lo == bound.lo && v.lo != negInf {
+				v.lo = safeAddOne(v.lo)
+			}
+			if v.hi == bound.hi && v.hi != posInf {
+				v.hi = safeSubOne(v.hi)
+			}
 		}
 	case token.NEQ:
 		if !truth {
@@ -2248,6 +2257,13 @@ func refineValue(v value, op token.Token, bound value, truth bool) value {
 			}
 			if bound.hi != posInf {
 				v.hi = minEndpoint(v.hi, bound.hi)
+			}
+		} else if bound.lo == bound.hi {
+			if v.lo == bound.lo && v.lo != negInf {
+				v.lo = safeAddOne(v.lo)
+			}
+			if v.hi == bound.hi && v.hi != posInf {
+				v.hi = safeSubOne(v.hi)
 			}
 		}
 	}
@@ -3247,42 +3263,59 @@ func endpointSign(x int64) int {
 	}
 }
 
-func addEndpoint(a, b int64) int64 {
-	if a == posInf || b == posInf {
-		if a == negInf || b == negInf {
-			return 0
+func addEndpointChecked(a, b int64) (int64, bool) {
+	if a == negInf {
+		if b == negInf || b < 0 {
+			return negInf, true
 		}
-		return posInf
+		if b == posInf {
+			return 0, false
+		}
+		return negInf, false
 	}
-	if a == negInf || b == negInf {
-		return negInf
+	if b == negInf {
+		if a < 0 {
+			return negInf, true
+		}
+		if a == posInf {
+			return 0, false
+		}
+		return negInf, false
 	}
-	return clampBig(new(big.Int).Add(big.NewInt(a), big.NewInt(b)))
+	if a == posInf {
+		if b == posInf || b > 0 {
+			return posInf, true
+		}
+		return posInf, false
+	}
+	if b == posInf {
+		if a > 0 {
+			return posInf, true
+		}
+		return posInf, false
+	}
+	sum := new(big.Int).Add(big.NewInt(a), big.NewInt(b))
+	if !sum.IsInt64() {
+		if sum.Sign() < 0 {
+			return negInf, true
+		}
+		return posInf, true
+	}
+	return sum.Int64(), false
 }
 
 func addValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	lo, loWrap := addEndpointChecked(a.lo, b.lo)
+	hi, hiWrap := addEndpointChecked(a.hi, b.hi)
+	if loWrap || hiWrap {
+		return unboundedValue(taint)
+	}
 	return value{
-		tainted: a.tainted || b.tainted,
-		lo:      addEndpoint(a.lo, b.lo),
-		hi:      addEndpoint(a.hi, b.hi),
+		tainted: taint,
+		lo:      lo,
+		hi:      hi,
 	}
-}
-
-func subEndpoint(a, b int64) int64 {
-	return addEndpoint(a, negEndpoint(b))
-}
-
-func negEndpoint(x int64) int64 {
-	if x == posInf {
-		return negInf
-	}
-	if x == negInf {
-		return posInf
-	}
-	if x == 0 {
-		return 0
-	}
-	return -x
 }
 
 func subValues(a, b value) value {
@@ -3295,39 +3328,45 @@ func isExactZero(v value) bool {
 	return v.lo == 0 && v.hi == 0
 }
 
-func mulEndpoint(a, b int64) int64 {
+func mulEndpointChecked(a, b int64) (int64, bool) {
 	if a == 0 || b == 0 {
-		return 0
+		return 0, false
 	}
 	if a == posInf || a == negInf || b == posInf || b == negInf {
+		if a == 1 {
+			return b, false
+		}
+		if b == 1 {
+			return a, false
+		}
 		sa := endpointSign(a)
-		if a == posInf {
-			sa = 1
-		} else if a == negInf {
-			sa = -1
-		}
 		sb := endpointSign(b)
-		if b == posInf {
-			sb = 1
-		} else if b == negInf {
-			sb = -1
-		}
 		if sa*sb >= 0 {
-			return posInf
+			return posInf, true
 		}
-		return negInf
+		return negInf, true
 	}
-	return clampBig(new(big.Int).Mul(big.NewInt(a), big.NewInt(b)))
+	prod := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
+	if !prod.IsInt64() {
+		if prod.Sign() < 0 {
+			return negInf, true
+		}
+		return posInf, true
+	}
+	return prod.Int64(), false
 }
 
 func mulValues(a, b value) value {
 	if isExactZero(a) || isExactZero(b) {
 		return value{tainted: a.tainted || b.tainted, lo: 0, hi: 0}
 	}
-	p1 := mulEndpoint(a.lo, b.lo)
-	p2 := mulEndpoint(a.lo, b.hi)
-	p3 := mulEndpoint(a.hi, b.lo)
-	p4 := mulEndpoint(a.hi, b.hi)
+	p1, w1 := mulEndpointChecked(a.lo, b.lo)
+	p2, w2 := mulEndpointChecked(a.lo, b.hi)
+	p3, w3 := mulEndpointChecked(a.hi, b.lo)
+	p4, w4 := mulEndpointChecked(a.hi, b.hi)
+	if w1 || w2 || w3 || w4 {
+		return unboundedValue(a.tainted || b.tainted)
+	}
 	lo := minEndpoint(minEndpoint(p1, p2), minEndpoint(p3, p4))
 	hi := maxEndpoint(maxEndpoint(p1, p2), maxEndpoint(p3, p4))
 	return value{tainted: a.tainted || b.tainted, lo: lo, hi: hi}
@@ -3349,7 +3388,7 @@ func divValues(a, b value) value {
 		return value{tainted: taint, lo: -maxAbs, hi: maxAbs}
 	}
 	corners := []int64{a.lo, a.hi}
-	qs := []int64{a.lo, a.hi}
+	qs := []int64{b.lo, b.hi}
 	var lo, hi int64
 	first := true
 	for _, x := range corners {
@@ -3476,9 +3515,12 @@ func shlValues(a, b value) value {
 	if a.lo == negInf || a.lo == posInf || a.hi == negInf || a.hi == posInf {
 		return unboundedValue(taint)
 	}
-	lo := clampBig(new(big.Int).Mul(big.NewInt(a.lo), scale))
-	hi := clampBig(new(big.Int).Mul(big.NewInt(a.hi), scale))
-	return value{tainted: taint, lo: lo, hi: hi}
+	loBig := new(big.Int).Mul(big.NewInt(a.lo), scale)
+	hiBig := new(big.Int).Mul(big.NewInt(a.hi), scale)
+	if !loBig.IsInt64() || !hiBig.IsInt64() {
+		return unboundedValue(taint)
+	}
+	return value{tainted: taint, lo: loBig.Int64(), hi: hiBig.Int64()}
 }
 
 func shrValues(a, b value) value {
