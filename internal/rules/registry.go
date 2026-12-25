@@ -12,6 +12,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
@@ -50,6 +51,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		layerdag.NewAnalyzer(config.LayerDAG),
 		maprangehash.Analyzer,
 		putvaluefield.Analyzer,
+		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		testportability.Analyzer,
 		testreinvoke.Analyzer,

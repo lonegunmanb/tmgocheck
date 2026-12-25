@@ -33,6 +33,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
 | `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
+| `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录，以及调用 `go build -o` 时缺少 Windows `.exe` 后缀且未做 `runtime.GOOS` 处理或非 Windows 构建约束的代码 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |

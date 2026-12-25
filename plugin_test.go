@@ -225,3 +225,20 @@ func TestPluginExposesUnboundedMakeCap(t *testing.T) {
 	}
 	t.Fatal("plugin did not expose unbounded_make_cap analyzer")
 }
+
+func TestPluginExposesShallowCloneAlias(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "shallow_clone_alias" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose shallow_clone_alias analyzer")
+}

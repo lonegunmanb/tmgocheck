@@ -1,26 +1,20 @@
-# Issue #13: unbounded_make_cap
+# Issue #14: shallow_clone_alias
 
 ## Implementation
 
-- Added `internal/rules/unbounded_make_cap` with the `unbounded_make_cap` go/analysis analyzer.
-- Flags `make([]T, len[, cap])` calls whose length or capacity derives from an unclamped function parameter or a struct-field selector rooted at a function parameter.
-- Repaired QC-001..QC-009 boundary behavior:
-  - Numeric range/provenance transfers for widening, signed lower bounds (negation after an upper-only clamp), float scaling, variable right shifts, and small constant masks.
-  - Fixed-point loop header analysis over entry/normal/continue edges with condition facts reapplied per iteration and preserved on normal exits.
-  - Branch-flow modeling for tagless switch guards, exhaustive switch clamps, switch fallthrough, `goto` labels, and isolated `select` arms.
-  - Storage identity via canonical field selection paths, alias/pointer tracking, promoted-field consistency, and fieldwise struct copy/replacement.
-  - Closure analysis at invocation/escape sites plus synchronous closure write merging.
-  - Source provenance through indexing, range values, map comma-ok lookups, type assertions, type-switch bindings (including `Info.Implicits` and Uses fallback), and struct literals.
-  - Generic slice/integer type-parameter support constrained to slices and integers (maps/channels remain ignored).
-  - Expression guard facts for conversions, computed sizes, unsigned same-width upper guards, and short-circuit operand evaluation conditions.
-  - Physical filename test-file exemption using `PositionFor(pos, false)` so `//line` directives do not change test status.
-- Skips generated files with `ast.IsGenerated` and physical `_test.go` files.
-- Added analysistest fixtures under `testdata/src/positive`, `testdata/src/negative`, `testdata/src/generated`, and `testdata/src/testfile`, plus `TestRunDoesNotPanicWithMissingTypeInfo` and `TestPhysicalFilenameTestExemption`.
-- Registered the analyzer alphabetically in `internal/rules/registry.go`, added `TestPluginExposesUnboundedMakeCap` in `plugin_test.go`, and documented the rule in `README.md` and `README.zh-CN.md`.
+- Added `internal/rules/shallow_clone_alias` with the `shallow_clone_alias` go/analysis analyzer.
+- Inspects `Clone` methods on receiver `T` or `*T` returning `T` or `*T` in non-generated files (`ast.IsGenerated` skipped).
+- Flags shallow field aliasing from `out := *in` / `out := in` (and related assignment/copy flow) when a struct field is a slice, map, pointer, or nested value/array containing reference data, unless the field is reassigned or deep-copied.
+- Flags shallow element copies through `slices.Clone`, `maps.Clone`, and `append([]E(nil), src...)` when the element/value type contains slice, map, or pointer fields, unless elements are deep-copied (for example via a loop calling `.Clone()` or copying nested reference fields).
+- Recognizes safe value-only structs (primitives, strings, `time.Time`) and common deep-copy patterns, including field-by-field copying, clone helpers, loop repairs, full-slice expressions with zero capacity, and pointer/struct deep copies.
+- Reports each offending field once per `Clone` method with a diagnostic at the first witnessed shallow-copy position or method/return fallback.
+- Repaired QC Round 1 blockers: cycle-safe recursive type expansion; generic type-parameter reference handling; proof-based loop coverage and conservative partial writes; local storage/must-alias tracking; lvalue-derived address provenance; per-constant fixed-array index facts; nil-guard edge refinement and continue flow; bulk `copy`/`maps.Copy` destination propagation; map key provenance; callable alias resolution; and comma-ok map lookup provenance.
+- Added analysistest fixtures under `internal/rules/shallow_clone_alias/testdata/src/positive`, `negative`, and `generated`, covering value/pointer receivers, pointer/slice/map/nested/struct/array fields, generic and recursive types, helper-based deep copies, full/partial loop repairs, nil guards, pointer/local aliases, fixed-array indices, bulk copies, map keys and comma-ok lookups, callable aliases, `time.Time`, and generated-file skipping.
+- Registered the analyzer alphabetically in `internal/rules/registry.go` (which also wires it into the CLI), added `TestPluginExposesShallowCloneAlias` in `plugin_test.go`, and documented the rule in `README.md` and `README.zh-CN.md`.
 
 ## Verification
 
-- `gofmt -l .` — no files reported.
-- All QC repro scripts (`r1_numeric_bounds`, `r1_loop_flow`, `r1_branch_flow`, `r1_storage`, `r1_closure`, `r1_sources`, `r1_generics`, `r1_guards`, `r1_physical_filename`) pass.
-- `CGO_ENABLED=0 go vet ./...` — passed.
-- `go test -race -count=1 ./...` — passed for all packages, including `github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap` and the rule registry/plugin tests.
+- All 11 QC Round 1 blocker repro scripts (`r1_recursive.sh`, `r1_generic.sh`, `r1_loop_coverage.sh`, `r1_storage.sh`, `r1_address.sh`, `r1_indexed_updates.sh`, `r1_nil_guard.sh`, `r1_copy_destinations.sh`, `r1_map_keys.sh`, `r1_function_values.sh`, `r1_comma_ok.sh`) passed with expected diagnostics.
+- `gofmt -l .` reported no unformatted files.
+- `CGO_ENABLED=0 go vet ./...` passed.
+- `go test -race -count=1 ./...` passed across all packages, including the new `internal/rules/shallow_clone_alias` analysistest suite with QC regression fixtures.
