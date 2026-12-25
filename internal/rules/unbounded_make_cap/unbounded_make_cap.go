@@ -32,8 +32,8 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	maxSafeAllocation = int64(1) << 20
-	maxLoopIterations = 32
-	maxLabelPasses    = 8
+	maxLoopIterations = 64
+	maxLabelPasses    = 16
 	maxCopyDepth      = 8
 
 	negInf = math.MinInt64
@@ -81,6 +81,66 @@ type flowResult struct {
 	conts  map[string]*flowState
 }
 
+func cloneEdgeMap(m map[string]*flowState) map[string]*flowState {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]*flowState, len(m))
+	for k, v := range m {
+		if v != nil {
+			out[k] = v.clone()
+		}
+	}
+	return out
+}
+
+func (c *checker) mergeEdgeMap(dst, src map[string]*flowState, params map[types.Object]bool) map[string]*flowState {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]*flowState, len(src))
+	}
+	for k, v := range src {
+		if v == nil {
+			continue
+		}
+		if cur, ok := dst[k]; ok && cur != nil {
+			dst[k] = c.joinStates(cur, v, params)
+		} else {
+			dst[k] = v.clone()
+		}
+	}
+	return dst
+}
+
+func takeEdge(m map[string]*flowState, key string) (*flowState, map[string]*flowState) {
+	if len(m) == 0 || key == "" {
+		return nil, m
+	}
+	v, ok := m[key]
+	if !ok {
+		return nil, m
+	}
+	out := make(map[string]*flowState, len(m))
+	for k, s := range m {
+		if k != key {
+			out[k] = s
+		}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	return v, out
+}
+
+func singleEdge(key string, st *flowState) map[string]*flowState {
+	if key == "" || st == nil {
+		return nil
+	}
+	return map[string]*flowState{key: st.clone()}
+}
+
 type closureInfo struct {
 	lit    *ast.FuncLit
 	called bool
@@ -106,8 +166,11 @@ type checker struct {
 	labels        map[string]*labelInfo
 	labelChanged  bool
 	targetStack   []string
+	loopTargets   []string
+	labelTargets  map[string]string
 	pendingLabel  string
 	defers        []deferredCall
+	returnStates  []*flowState
 	rootCounter   int
 }
 
@@ -179,19 +242,27 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	oldLabels := c.labels
 	oldChanged := c.labelChanged
 	oldTargetStack := c.targetStack
+	oldLoopTargets := c.loopTargets
+	oldLabelTargets := c.labelTargets
 	oldPendingLabel := c.pendingLabel
 	oldDefers := c.defers
+	oldReturnStates := c.returnStates
 	c.closures = make(map[types.Object]*closureInfo)
 	c.closureList = nil
 	c.labels = make(map[string]*labelInfo)
 	c.labelChanged = false
 	c.targetStack = nil
+	c.loopTargets = nil
+	c.labelTargets = make(map[string]string)
 	c.pendingLabel = ""
 	c.defers = nil
+	c.returnStates = nil
 
 	var final flowResult
 	for pass := 0; pass < maxLabelPasses; pass++ {
 		c.labelChanged = false
+		c.defers = nil
+		c.returnStates = nil
 		st := initial.clone()
 		final = c.walkBlock(decl.Body.List, st, params)
 		if !c.labelChanged {
@@ -218,8 +289,11 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	c.labels = oldLabels
 	c.labelChanged = oldChanged
 	c.targetStack = oldTargetStack
+	c.loopTargets = oldLoopTargets
+	c.labelTargets = oldLabelTargets
 	c.pendingLabel = oldPendingLabel
 	c.defers = oldDefers
+	c.returnStates = oldReturnStates
 }
 
 func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool, st *flowState) {
@@ -247,6 +321,57 @@ func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool
 			}
 		}
 	}
+}
+
+func (c *checker) registerAnonymousClosure(lit *ast.FuncLit) *closureInfo {
+	if lit == nil {
+		return nil
+	}
+	info := &closureInfo{lit: lit}
+	c.closureList = append(c.closureList, info)
+	return info
+}
+
+func (c *checker) pushTarget(stmt ast.Stmt, loop bool) string {
+	key := ""
+	if stmt != nil {
+		key = fmt.Sprintf("t:%d", int(stmt.Pos()))
+	}
+	if c.pendingLabel != "" && key != "" {
+		if c.labelTargets == nil {
+			c.labelTargets = make(map[string]string)
+		}
+		c.labelTargets[c.pendingLabel] = key
+		c.pendingLabel = ""
+	}
+	c.targetStack = append(c.targetStack, key)
+	if loop {
+		c.loopTargets = append(c.loopTargets, key)
+	}
+	return key
+}
+
+func (c *checker) popTarget(loop bool) {
+	if len(c.targetStack) > 0 {
+		c.targetStack = c.targetStack[:len(c.targetStack)-1]
+	}
+	if loop && len(c.loopTargets) > 0 {
+		c.loopTargets = c.loopTargets[:len(c.loopTargets)-1]
+	}
+}
+
+func (c *checker) topTarget() string {
+	if len(c.targetStack) == 0 {
+		return ""
+	}
+	return c.targetStack[len(c.targetStack)-1]
+}
+
+func (c *checker) topLoopTarget() string {
+	if len(c.loopTargets) == 0 {
+		return ""
+	}
+	return c.loopTargets[len(c.loopTargets)-1]
 }
 
 func (c *checker) registerClosure(obj types.Object, lit *ast.FuncLit) *closureInfo {
@@ -305,28 +430,51 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 	oldLabels := c.labels
 	oldChanged := c.labelChanged
 	oldTargetStack := c.targetStack
+	oldLoopTargets := c.loopTargets
+	oldLabelTargets := c.labelTargets
 	oldPendingLabel := c.pendingLabel
 	oldDefers := c.defers
+	oldReturns := c.returnStates
 	c.labels = make(map[string]*labelInfo)
 	c.labelChanged = false
 	c.targetStack = nil
+	c.loopTargets = nil
+	c.labelTargets = make(map[string]string)
 	c.pendingLabel = ""
 	c.defers = nil
+	c.returnStates = nil
 	bodyRes := c.walkBlock(lit.Body.List, child, childParams)
-	if bodyRes.state != nil {
-		child = bodyRes.state
+	mergedExit := bodyRes.state
+	if bodyRes.exits && len(c.returnStates) == 0 {
+		mergedExit = nil
+	}
+	for _, rs := range c.returnStates {
+		if rs == nil {
+			continue
+		}
+		if mergedExit == nil {
+			mergedExit = rs.clone()
+		} else {
+			mergedExit = c.joinStates(mergedExit, rs, childParams)
+		}
+	}
+	if mergedExit == nil {
+		mergedExit = child.clone()
 	}
 	childDefers := c.defers
+	c.returnStates = oldReturns
+	c.defers = oldDefers
 	for _, def := range childDefers {
 		if def.lit != nil {
-			c.analyzeClosure(def.lit, child.clone(), childParams, def.args, false)
+			c.analyzeClosure(def.lit, mergedExit.clone(), childParams, def.args, false)
 		}
 	}
 	c.labels = oldLabels
 	c.labelChanged = oldChanged
 	c.targetStack = oldTargetStack
+	c.loopTargets = oldLoopTargets
+	c.labelTargets = oldLabelTargets
 	c.pendingLabel = oldPendingLabel
-	c.defers = oldDefers
 
 	if mergeBack {
 		captured := make(map[types.Object]bool)
@@ -337,7 +485,7 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 			captured[obj] = true
 		}
 		for obj := range captured {
-			if val, ok := child.vars[obj]; ok {
+			if val, ok := mergedExit.vars[obj]; ok {
 				caller.vars[obj] = val
 			}
 		}
@@ -346,7 +494,7 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 				delete(caller.fields, key)
 			}
 		}
-		for key, val := range child.fields {
+		for key, val := range mergedExit.fields {
 			if root := c.keyRoots[key]; root != nil && captured[root] {
 				caller.fields[key] = val
 			}
@@ -356,7 +504,7 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 				delete(caller.ptrs, obj)
 			}
 		}
-		for obj, targets := range child.ptrs {
+		for obj, targets := range mergedExit.ptrs {
 			if captured[obj] {
 				caller.ptrs[obj] = clonePtrTargets(targets)
 			}
@@ -975,15 +1123,41 @@ func (c *checker) walkBlock(stmts []ast.Stmt, st *flowState, params map[types.Ob
 	if cur == nil {
 		cur = newFlowState()
 	}
-	var breaks, conts *flowState
+	var breaks, conts map[string]*flowState
+	exited := false
 	for _, stmt := range stmts {
+		if exited {
+			labeled, ok := stmt.(*ast.LabeledStmt)
+			if !ok || labeled == nil || labeled.Label == nil || c.labels == nil {
+				continue
+			}
+			info := c.labels[labeled.Label.Name]
+			if info == nil || info.incoming == nil {
+				continue
+			}
+			res := c.walkStmt(labeled, info.incoming.clone(), params)
+			breaks = c.mergeEdgeMap(breaks, res.breaks, params)
+			conts = c.mergeEdgeMap(conts, res.conts, params)
+			if res.exits {
+				cur = res.state
+				continue
+			}
+			cur = res.state
+			exited = false
+			continue
+		}
 		res := c.walkStmt(stmt, cur, params)
-		breaks = c.joinOptional(breaks, res.breaks, params)
-		conts = c.joinOptional(conts, res.conts, params)
+		breaks = c.mergeEdgeMap(breaks, res.breaks, params)
+		conts = c.mergeEdgeMap(conts, res.conts, params)
 		if res.exits {
-			return flowResult{state: res.state, exits: true, breaks: breaks, conts: conts}
+			exited = true
+			cur = res.state
+			continue
 		}
 		cur = res.state
+	}
+	if exited {
+		return flowResult{state: cur, exits: true, breaks: breaks, conts: conts}
 	}
 	return flowResult{state: cur, breaks: breaks, conts: conts}
 }
@@ -1008,6 +1182,7 @@ func (c *checker) walkStmt(stmt ast.Stmt, st *flowState, params map[types.Object
 			c.analyzeReturnedClosure(result, st, params)
 			c.walkExpr(result, st, params)
 		}
+		c.returnStates = append(c.returnStates, st.clone())
 		return flowResult{state: st, exits: true}
 	case *ast.BranchStmt:
 		return c.walkBranch(typed, st, params)
@@ -1026,7 +1201,9 @@ func (c *checker) walkStmt(stmt ast.Stmt, st *flowState, params map[types.Object
 	case *ast.SelectStmt:
 		return c.walkSelect(typed, st, params)
 	case *ast.DeferStmt:
-		c.walkExpr(typed.Call, st, params)
+		if !c.walkDeferCall(typed.Call, st, params) {
+			c.walkExpr(typed.Call, st, params)
+		}
 		return flowResult{state: st}
 	case *ast.GoStmt:
 		c.walkExpr(typed.Call, st, params)
@@ -1047,9 +1224,14 @@ func (c *checker) walkStmt(stmt ast.Stmt, st *flowState, params map[types.Object
 
 func (c *checker) analyzeReturnedClosure(expr ast.Expr, st *flowState, params map[types.Object]bool) {
 	expr = unwrapParens(expr)
+	if lit, ok := expr.(*ast.FuncLit); ok && lit != nil {
+		c.analyzeClosure(lit, st.clone(), params, nil, false)
+		return
+	}
 	if id, ok := expr.(*ast.Ident); ok {
 		if obj := c.objectForIdent(id); obj != nil {
 			if info, ok := c.closures[obj]; ok && info != nil && info.lit != nil {
+				info.called = true
 				c.analyzeClosure(info.lit, st.clone(), params, nil, false)
 			}
 		}
@@ -1062,9 +1244,21 @@ func (c *checker) walkBranch(stmt *ast.BranchStmt, st *flowState, params map[typ
 	}
 	switch stmt.Tok {
 	case token.BREAK:
-		return flowResult{state: st, exits: true, breaks: st.clone()}
+		key := c.topTarget()
+		if stmt.Label != nil && c.labelTargets != nil {
+			if k, ok := c.labelTargets[stmt.Label.Name]; ok {
+				key = k
+			}
+		}
+		return flowResult{state: st, exits: true, breaks: singleEdge(key, st)}
 	case token.CONTINUE:
-		return flowResult{state: st, exits: true, conts: st.clone()}
+		key := c.topLoopTarget()
+		if stmt.Label != nil && c.labelTargets != nil {
+			if k, ok := c.labelTargets[stmt.Label.Name]; ok {
+				key = k
+			}
+		}
+		return flowResult{state: st, exits: true, conts: singleEdge(key, st)}
 	case token.GOTO:
 		if stmt.Label != nil {
 			c.updateLabelIncoming(stmt.Label.Name, st, params)
@@ -1109,7 +1303,13 @@ func (c *checker) walkLabeled(stmt *ast.LabeledStmt, st *flowState, params map[t
 			entry = c.joinStates(entry, info.incoming, params)
 		}
 	}
-	return c.walkStmt(stmt.Stmt, entry, params)
+	oldPending := c.pendingLabel
+	if stmt.Label != nil {
+		c.pendingLabel = stmt.Label.Name
+	}
+	res := c.walkStmt(stmt.Stmt, entry, params)
+	c.pendingLabel = oldPending
+	return res
 }
 
 func (c *checker) walkExprList(exprs []ast.Expr, st *flowState, params map[types.Object]bool) {
@@ -1219,7 +1419,7 @@ func (c *checker) walkAssignRHS(rhs ast.Expr, lhs ast.Expr, st *flowState, param
 			c.invalidateFactsKey(st, varKey(lhsObj))
 			return value{}, true
 		}
-		c.analyzeClosure(lit, st, params, nil, false)
+		c.registerAnonymousClosure(lit)
 		return value{}, false
 	}
 	if lhsObj != nil {
@@ -1680,8 +1880,10 @@ func (c *checker) walkIf(stmt *ast.IfStmt, st *flowState, params map[types.Objec
 	if stmt.Else != nil {
 		elseRes = c.walkStmt(stmt.Else, falseSt, params)
 	}
-	breaks := c.joinOptional(bodyRes.breaks, elseRes.breaks, params)
-	conts := c.joinOptional(bodyRes.conts, elseRes.conts, params)
+	breaks := c.mergeEdgeMap(nil, bodyRes.breaks, params)
+	breaks = c.mergeEdgeMap(breaks, elseRes.breaks, params)
+	conts := c.mergeEdgeMap(nil, bodyRes.conts, params)
+	conts = c.mergeEdgeMap(conts, elseRes.conts, params)
 	if bodyRes.exits && elseRes.exits {
 		return flowResult{state: st, exits: true, breaks: breaks, conts: conts}
 	}
@@ -1795,7 +1997,7 @@ func (c *checker) isRefinable(expr ast.Expr) bool {
 	return false
 }
 
-func isPureFactExpr(expr ast.Expr) bool {
+func (c *checker) isPureFactExpr(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
@@ -1804,30 +2006,33 @@ func isPureFactExpr(expr ast.Expr) bool {
 	case *ast.Ident, *ast.BasicLit:
 		return true
 	case *ast.SelectorExpr:
-		return isPureFactExpr(e.X)
+		return c.isPureFactExpr(e.X)
 	case *ast.IndexExpr:
-		return isPureFactExpr(e.X) && isPureFactExpr(e.Index)
+		return c.isPureFactExpr(e.X) && c.isPureFactExpr(e.Index)
 	case *ast.StarExpr:
-		return isPureFactExpr(e.X)
+		return c.isPureFactExpr(e.X)
 	case *ast.SliceExpr:
-		return isPureFactExpr(e.X)
+		return c.isPureFactExpr(e.X)
 	case *ast.BinaryExpr:
-		return isPureFactExpr(e.X) && isPureFactExpr(e.Y)
+		return c.isPureFactExpr(e.X) && c.isPureFactExpr(e.Y)
 	case *ast.UnaryExpr:
 		if e.Op == token.ARROW || e.Op == token.AND {
 			return false
 		}
-		return isPureFactExpr(e.X)
+		return c.isPureFactExpr(e.X)
 	case *ast.CallExpr:
 		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
 			return false
 		}
-		if _, ok := e.Fun.(*ast.Ident); !ok {
-			if _, ok := e.Fun.(*ast.SelectorExpr); !ok {
-				return false
-			}
+		if c.pass == nil || c.pass.TypesInfo == nil {
+			return false
 		}
-		return isPureFactExpr(e.Args[0])
+		fun := unwrapParens(e.Fun)
+		tv, ok := c.pass.TypesInfo.Types[fun]
+		if !ok || !tv.IsType() {
+			return false
+		}
+		return c.isPureFactExpr(e.Args[0])
 	}
 	return false
 }
@@ -2101,50 +2306,81 @@ func (c *checker) walkFor(stmt *ast.ForStmt, st *flowState, params map[types.Obj
 		}
 		st = res.state
 	}
+	target := c.pushTarget(stmt, true)
+	defer c.popTarget(true)
 	header := st.clone()
-	var breaks *flowState
-	var lastFalse *flowState
+	var ownBreak *flowState
+	var propBreaks, conts map[string]*flowState
 	for iter := 0; iter < maxLoopIterations; iter++ {
 		condSt := header.clone()
 		c.walkExpr(stmt.Cond, condSt, params)
-		trueSt, falseSt := c.condStates(stmt.Cond, condSt, params)
+		var trueSt *flowState
 		if stmt.Cond == nil {
 			trueSt = header.clone()
-			falseSt = nil
+		} else {
+			trueSt, _ = c.condStates(stmt.Cond, condSt, params)
 		}
-		bodyRes := c.walkLoopBody(stmt.Body, stmt.Post, trueSt, params)
-		breaks = c.joinOptional(breaks, bodyRes.breaks, params)
+		back, breakState, otherBreaks, otherConts := c.walkLoopBody(stmt.Body, stmt.Post, trueSt, params, target)
+		ownBreak = c.joinOptional(ownBreak, breakState, params)
+		propBreaks = c.mergeEdgeMap(propBreaks, otherBreaks, params)
+		conts = c.mergeEdgeMap(conts, otherConts, params)
 		newHeader := header.clone()
-		if bodyRes.state != nil {
-			newHeader = c.joinStates(header, bodyRes.state, params)
+		if back != nil {
+			newHeader = c.joinStates(header, back, params)
 		}
-		lastFalse = falseSt
 		if statesEqual(newHeader, header) {
+			header = newHeader
 			break
 		}
 		header = newHeader
 	}
-	after := lastFalse
-	after = c.joinOptional(after, breaks, params)
-	if after == nil {
-		after = header.clone()
+	var falseSt *flowState
+	if stmt.Cond != nil {
+		finalCond := header.clone()
+		c.walkExpr(stmt.Cond, finalCond, params)
+		_, falseSt = c.condStates(stmt.Cond, finalCond, params)
 	}
-	return flowResult{state: after}
+	after := falseSt
+	if ownBreak != nil {
+		after = c.joinOptional(after, ownBreak, params)
+	}
+	if after == nil {
+		return flowResult{state: header.clone(), exits: true, breaks: propBreaks, conts: conts}
+	}
+	return flowResult{state: after, breaks: propBreaks, conts: conts}
 }
 
-func (c *checker) walkLoopBody(body *ast.BlockStmt, post ast.Stmt, start *flowState, params map[types.Object]bool) flowResult {
+func (c *checker) walkLoopBody(body *ast.BlockStmt, post ast.Stmt, start *flowState, params map[types.Object]bool, target string) (back, ownBreak *flowState, otherBreaks, otherConts map[string]*flowState) {
 	bodyRes := flowResult{state: start}
 	if body != nil {
 		bodyRes = c.walkBlock(body.List, start.clone(), params)
 	}
-	back := c.joinOptional(bodyRes.state, bodyRes.conts, params)
-	breaks := bodyRes.breaks
+	ownBreak, otherBreaks = takeEdge(bodyRes.breaks, target)
+	ownCont, restConts := takeEdge(bodyRes.conts, target)
+	otherConts = restConts
+	if !bodyRes.exits {
+		back = bodyRes.state
+	}
+	if ownCont != nil {
+		back = c.joinOptional(back, ownCont, params)
+	}
 	if back != nil && post != nil {
 		postRes := c.walkStmt(post, back, params)
-		back = c.joinOptional(postRes.state, postRes.conts, params)
-		breaks = c.joinOptional(breaks, postRes.breaks, params)
+		pBreak, pOtherBreak := takeEdge(postRes.breaks, target)
+		pCont, pOtherCont := takeEdge(postRes.conts, target)
+		ownBreak = c.joinOptional(ownBreak, pBreak, params)
+		otherBreaks = c.mergeEdgeMap(otherBreaks, pOtherBreak, params)
+		otherConts = c.mergeEdgeMap(otherConts, pOtherCont, params)
+		if postRes.exits {
+			back = nil
+		} else {
+			back = postRes.state
+		}
+		if pCont != nil {
+			back = c.joinOptional(back, pCont, params)
+		}
 	}
-	return flowResult{state: back, breaks: breaks}
+	return back, ownBreak, otherBreaks, otherConts
 }
 
 func (c *checker) walkRange(stmt *ast.RangeStmt, st *flowState, params map[types.Object]bool) flowResult {
@@ -2153,40 +2389,51 @@ func (c *checker) walkRange(stmt *ast.RangeStmt, st *flowState, params map[types
 	}
 	c.walkExpr(stmt.X, st, params)
 	keyVal, valVal := c.rangeValues(stmt.X, st, params)
-	var backAccum *flowState
-	var breaks *flowState
+	target := c.pushTarget(stmt, true)
+	defer c.popTarget(true)
+	header := st.clone()
+	var ownBreak *flowState
+	var propBreaks, conts map[string]*flowState
 	for iter := 0; iter < maxLoopIterations; iter++ {
-		iterSt := st.clone()
-		if backAccum != nil {
-			iterSt = c.joinStates(iterSt, backAccum, params)
-		}
+		iterSt := header.clone()
 		c.assignValueToTarget(stmt.Key, keyVal, iterSt, params)
 		c.assignValueToTarget(stmt.Value, valVal, iterSt, params)
-		res := c.walkRangeBody(stmt.Body, iterSt, params)
-		breaks = c.joinOptional(breaks, res.breaks, params)
-		newAccum := res.state
-		if backAccum != nil {
-			newAccum = c.joinStates(backAccum, res.state, params)
+		back, breakState, otherBreaks, otherConts := c.walkRangeBody(stmt.Body, iterSt, params, target)
+		ownBreak = c.joinOptional(ownBreak, breakState, params)
+		propBreaks = c.mergeEdgeMap(propBreaks, otherBreaks, params)
+		conts = c.mergeEdgeMap(conts, otherConts, params)
+		newHeader := header.clone()
+		if back != nil {
+			newHeader = c.joinStates(header, back, params)
 		}
-		if statesEqual(newAccum, backAccum) {
-			backAccum = newAccum
+		if statesEqual(newHeader, header) {
+			header = newHeader
 			break
 		}
-		backAccum = newAccum
+		header = newHeader
 	}
-	after := st.clone()
-	after = c.joinOptional(after, breaks, params)
-	after = c.joinOptional(after, backAccum, params)
-	return flowResult{state: after}
+	after := header
+	if ownBreak != nil {
+		after = c.joinOptional(after, ownBreak, params)
+	}
+	return flowResult{state: after, breaks: propBreaks, conts: conts}
 }
 
-func (c *checker) walkRangeBody(body *ast.BlockStmt, start *flowState, params map[types.Object]bool) flowResult {
+func (c *checker) walkRangeBody(body *ast.BlockStmt, start *flowState, params map[types.Object]bool, target string) (back, ownBreak *flowState, otherBreaks, otherConts map[string]*flowState) {
 	if body == nil {
-		return flowResult{state: start}
+		return start, nil, nil, nil
 	}
 	spin := c.walkBlock(body.List, start.clone(), params)
-	back := c.joinOptional(spin.state, spin.conts, params)
-	return flowResult{state: back, breaks: spin.breaks}
+	ownBreak, otherBreaks = takeEdge(spin.breaks, target)
+	ownCont, restConts := takeEdge(spin.conts, target)
+	otherConts = restConts
+	if !spin.exits {
+		back = spin.state
+	}
+	if ownCont != nil {
+		back = c.joinOptional(back, ownCont, params)
+	}
+	return back, ownBreak, otherBreaks, otherConts
 }
 
 func (c *checker) rangeValues(x ast.Expr, st *flowState, params map[types.Object]bool) (value, value) {
@@ -2252,10 +2499,12 @@ func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[typ
 	}
 	c.walkExpr(stmt.Tag, st, params)
 	base := st.clone()
+	target := c.pushTarget(stmt, false)
+	defer c.popTarget(false)
 	tagless := stmt.Tag == nil
 	remaining := base.clone()
 	var after *flowState
-	var conts *flowState
+	var propBreaks, conts map[string]*flowState
 	var pendingFall *flowState
 	hasDefault := false
 	if stmt.Body != nil {
@@ -2277,35 +2526,37 @@ func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[typ
 				bodyEntry = trueState
 				remaining = falseState
 			} else {
+				exprBase := base.clone()
 				for _, expr := range clause.List {
-					c.walkExpr(expr, base, params)
+					c.walkExpr(expr, exprBase, params)
 				}
-				bodyEntry = base.clone()
+				bodyEntry = exprBase
 			}
 			if pendingFall != nil {
 				bodyEntry = c.joinStates(bodyEntry, pendingFall, params)
 				pendingFall = nil
 			}
 			res := c.walkBlock(clause.Body, bodyEntry, params)
+			ownBreak, restBreaks := takeEdge(res.breaks, target)
+			propBreaks = c.mergeEdgeMap(propBreaks, restBreaks, params)
+			conts = c.mergeEdgeMap(conts, res.conts, params)
+			after = c.joinOptional(after, ownBreak, params)
 			if endedWithFallthrough(clause.Body) {
 				pendingFall = res.state
-				conts = c.joinOptional(conts, res.conts, params)
 				continue
 			}
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
-			after = c.joinOptional(after, res.breaks, params)
-			conts = c.joinOptional(conts, res.conts, params)
 		}
 	}
 	if !hasDefault {
 		after = c.joinOptional(after, remaining, params)
 	}
 	if after == nil {
-		after = base.clone()
+		return flowResult{state: base.clone(), exits: true, breaks: propBreaks, conts: conts}
 	}
-	return flowResult{state: after, conts: conts}
+	return flowResult{state: after, breaks: propBreaks, conts: conts}
 }
 
 func (c *checker) typeSwitchAssertTainted(assign ast.Stmt, st *flowState, params map[types.Object]bool) bool {
@@ -2380,8 +2631,10 @@ func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params
 		c.walkStmt(stmt.Assign, st, params)
 	}
 	base := st.clone()
+	target := c.pushTarget(stmt, false)
+	defer c.popTarget(false)
 	var after *flowState
-	var conts *flowState
+	var propBreaks, conts map[string]*flowState
 	hasDefault := false
 	if stmt.Body != nil {
 		for _, item := range stmt.Body.List {
@@ -2420,20 +2673,22 @@ func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params
 				entry.vars[clauseVar] = *joined
 			}
 			res := c.walkBlock(clause.Body, entry, params)
+			ownBreak, restBreaks := takeEdge(res.breaks, target)
+			propBreaks = c.mergeEdgeMap(propBreaks, restBreaks, params)
+			conts = c.mergeEdgeMap(conts, res.conts, params)
+			after = c.joinOptional(after, ownBreak, params)
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
-			after = c.joinOptional(after, res.breaks, params)
-			conts = c.joinOptional(conts, res.conts, params)
 		}
 	}
 	if !hasDefault {
 		after = c.joinOptional(after, base, params)
 	}
 	if after == nil {
-		after = base.clone()
+		return flowResult{state: base.clone(), exits: true, breaks: propBreaks, conts: conts}
 	}
-	return flowResult{state: after, conts: conts}
+	return flowResult{state: after, breaks: propBreaks, conts: conts}
 }
 
 func (c *checker) walkSelect(stmt *ast.SelectStmt, st *flowState, params map[types.Object]bool) flowResult {
@@ -2441,8 +2696,10 @@ func (c *checker) walkSelect(stmt *ast.SelectStmt, st *flowState, params map[typ
 		return flowResult{state: st}
 	}
 	base := st.clone()
+	target := c.pushTarget(stmt, false)
+	defer c.popTarget(false)
 	var after *flowState
-	var conts *flowState
+	var propBreaks, conts map[string]*flowState
 	if stmt.Body != nil {
 		for _, item := range stmt.Body.List {
 			clause, ok := item.(*ast.CommClause)
@@ -2454,17 +2711,19 @@ func (c *checker) walkSelect(stmt *ast.SelectStmt, st *flowState, params map[typ
 				c.walkStmt(clause.Comm, arm, params)
 			}
 			res := c.walkBlock(clause.Body, arm, params)
+			ownBreak, restBreaks := takeEdge(res.breaks, target)
+			propBreaks = c.mergeEdgeMap(propBreaks, restBreaks, params)
+			conts = c.mergeEdgeMap(conts, res.conts, params)
+			after = c.joinOptional(after, ownBreak, params)
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
-			after = c.joinOptional(after, res.breaks, params)
-			conts = c.joinOptional(conts, res.conts, params)
 		}
 	}
 	if after == nil {
-		after = base.clone()
+		return flowResult{state: base.clone(), exits: true, breaks: propBreaks, conts: conts}
 	}
-	return flowResult{state: after, conts: conts}
+	return flowResult{state: after, breaks: propBreaks, conts: conts}
 }
 
 func (c *checker) walkExpr(expr ast.Expr, st *flowState, params map[types.Object]bool) {
@@ -2477,7 +2736,7 @@ func (c *checker) walkExpr(expr ast.Expr, st *flowState, params map[types.Object
 	case *ast.Ident, *ast.BasicLit:
 		return
 	case *ast.FuncLit:
-		c.analyzeClosure(e, st, params, nil, false)
+		c.registerAnonymousClosure(e)
 	case *ast.SelectorExpr:
 		c.walkExpr(e.X, st, params)
 	case *ast.StarExpr:
@@ -2533,24 +2792,28 @@ func (c *checker) walkCallExpr(call *ast.CallExpr, st *flowState, params map[typ
 	}
 	fun := unwrapParens(call.Fun)
 	var lit *ast.FuncLit
-	var closureObj *types.Var
+	var closureObj types.Object
 	if l, ok := fun.(*ast.FuncLit); ok {
 		lit = l
 	} else if id, ok := fun.(*ast.Ident); ok {
 		if obj := c.objectForIdent(id); obj != nil {
 			if info, ok := c.closures[obj]; ok && info != nil && info.lit != nil {
 				lit = info.lit
-				closureObj, _ = obj.(*types.Var)
+				closureObj = obj
 			}
 		}
 	}
 	if lit != nil {
+		if closureObj != nil {
+			if info, ok := c.closures[closureObj]; ok && info != nil {
+				info.called = true
+			}
+		}
 		args := make([]value, 0, len(call.Args))
 		for _, arg := range call.Args {
 			c.walkExpr(arg, st, params)
 			args = append(args, c.classify(arg, st, params))
 		}
-		_ = closureObj
 		c.analyzeClosure(lit, st, params, args, true)
 		return
 	}
@@ -2559,6 +2822,38 @@ func (c *checker) walkCallExpr(call *ast.CallExpr, st *flowState, params map[typ
 		c.walkExpr(arg, st, params)
 	}
 	c.checkMake(call, st, params)
+}
+
+func (c *checker) walkDeferCall(call *ast.CallExpr, st *flowState, params map[types.Object]bool) bool {
+	if call == nil || st == nil {
+		return false
+	}
+	fun := unwrapParens(call.Fun)
+	var lit *ast.FuncLit
+	var info *closureInfo
+	if l, ok := fun.(*ast.FuncLit); ok {
+		lit = l
+	} else if id, ok := fun.(*ast.Ident); ok {
+		if obj := c.objectForIdent(id); obj != nil {
+			if ci, ok := c.closures[obj]; ok && ci != nil && ci.lit != nil {
+				lit = ci.lit
+				info = ci
+			}
+		}
+	}
+	if lit == nil {
+		return false
+	}
+	args := make([]value, 0, len(call.Args))
+	for _, arg := range call.Args {
+		c.walkExpr(arg, st, params)
+		args = append(args, c.classify(arg, st, params))
+	}
+	if info != nil {
+		info.called = true
+	}
+	c.defers = append(c.defers, deferredCall{lit: lit, args: args})
+	return true
 }
 
 func (c *checker) checkMake(call *ast.CallExpr, st *flowState, params map[types.Object]bool) {
@@ -3373,7 +3668,7 @@ func (c *checker) exprFactKey(expr ast.Expr, st *flowState, params map[types.Obj
 		return "", nil, false
 	}
 	expr = unwrapParens(expr)
-	if !isPureFactExpr(expr) {
+	if !c.isPureFactExpr(expr) {
 		return "", nil, false
 	}
 	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
