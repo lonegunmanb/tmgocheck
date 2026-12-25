@@ -81,19 +81,6 @@ type flowResult struct {
 	conts  map[string]*flowState
 }
 
-func cloneEdgeMap(m map[string]*flowState) map[string]*flowState {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]*flowState, len(m))
-	for k, v := range m {
-		if v != nil {
-			out[k] = v.clone()
-		}
-	}
-	return out
-}
-
 func (c *checker) mergeEdgeMap(dst, src map[string]*flowState, params map[types.Object]bool) map[string]*flowState {
 	if len(src) == 0 {
 		return dst
@@ -1516,9 +1503,7 @@ func (c *checker) walkCompositeElements(lit *ast.CompositeLit, st *flowState, pa
 				c.walkExpr(e.Value, st, params)
 			}
 		default:
-			if expr, ok := elt.(ast.Expr); ok {
-				c.walkExpr(expr, st, params)
-			}
+			c.walkExpr(e, st, params)
 		}
 	}
 }
@@ -1676,9 +1661,7 @@ func (c *checker) initCompositeLiteral(targetKey string, root types.Object, lit 
 				specified[id.Name] = e.Value
 			}
 		default:
-			if expr, ok := elt.(ast.Expr); ok {
-				unkeyed = append(unkeyed, expr)
-			}
+			unkeyed = append(unkeyed, e)
 		}
 	}
 	unkeyedIdx := 0
@@ -1949,12 +1932,13 @@ func (c *checker) compareFacts(bin *ast.BinaryExpr, st *flowState, params map[ty
 
 	var subject ast.Expr
 	var bound value
-	if leftRef && (rightBound || !rightRef) {
+	switch {
+	case leftRef && (rightBound || !rightRef):
 		subject, bound = left, rv
-	} else if rightRef && (leftBound || !leftRef) {
+	case rightRef && (leftBound || !leftRef):
 		subject, bound = right, lv
 		op = flipCmp(op)
-	} else {
+	default:
 		return trueSt, falseSt
 	}
 	if !hasEndpoint(bound) {
@@ -2530,18 +2514,19 @@ func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[typ
 				continue
 			}
 			var bodyEntry *flowState
-			if clause.List == nil {
+			switch {
+			case clause.List == nil:
 				hasDefault = true
 				if tagless {
 					bodyEntry = remaining.clone()
 				} else {
 					bodyEntry = base.clone()
 				}
-			} else if tagless {
+			case tagless:
 				trueState, falseState := c.caseListStates(clause.List, remaining, params)
 				bodyEntry = trueState
 				remaining = falseState
-			} else {
+			default:
 				exprBase := base.clone()
 				for _, expr := range clause.List {
 					c.walkExpr(expr, exprBase, params)
@@ -3073,9 +3058,7 @@ func (c *checker) compositeFieldExpr(lit *ast.CompositeLit, sel *ast.SelectorExp
 					break
 				}
 				if idx == i {
-					if expr, ok := elt.(ast.Expr); ok {
-						return expr, true
-					}
+					return elt, true
 				}
 				idx++
 			}
@@ -3160,18 +3143,18 @@ func (c *checker) classifyUnary(expr *ast.UnaryExpr, st *flowState, params map[t
 
 func negateValue(v value) value {
 	nv := value{tainted: v.tainted}
-	switch {
-	case v.hi == posInf:
+	switch v.hi {
+	case posInf:
 		nv.lo = negInf
-	case v.hi == negInf:
+	case negInf:
 		nv.lo = posInf
 	default:
 		nv.lo = clampBig(new(big.Int).Neg(big.NewInt(v.hi)))
 	}
-	switch {
-	case v.lo == negInf:
+	switch v.lo {
+	case negInf:
 		nv.hi = posInf
-	case v.lo == posInf:
+	case posInf:
 		nv.hi = negInf
 	default:
 		nv.hi = clampBig(new(big.Int).Neg(big.NewInt(v.lo)))
@@ -3181,14 +3164,14 @@ func negateValue(v value) value {
 
 func bitNotValue(v value) value {
 	n := value{tainted: v.tainted}
-	switch {
-	case v.hi == posInf:
+	switch v.hi {
+	case posInf:
 		n.lo = negInf
 	default:
 		n.lo = clampBig(new(big.Int).Neg(new(big.Int).Add(big.NewInt(v.hi), big.NewInt(1))))
 	}
-	switch {
-	case v.lo == negInf:
+	switch v.lo {
+	case negInf:
 		n.hi = posInf
 	default:
 		n.hi = clampBig(new(big.Int).Neg(new(big.Int).Add(big.NewInt(v.lo), big.NewInt(1))))
@@ -3688,8 +3671,8 @@ func (c *checker) classifyComposite(lit *ast.CompositeLit, st *flowState, params
 		var expr ast.Expr
 		if kv, ok := elt.(*ast.KeyValueExpr); ok && kv != nil {
 			expr = kv.Value
-		} else if e, ok := elt.(ast.Expr); ok {
-			expr = e
+		} else {
+			expr = elt
 		}
 		if expr != nil && c.classify(expr, st, params).tainted {
 			tainted = true
@@ -3817,47 +3800,6 @@ func (c *checker) typeParamHasUnderlying(tp *types.TypeParam, pred func(types.Ty
 		}
 	}
 	return true
-}
-
-func (c *checker) integerTypeParamBounds(tp *types.TypeParam) (bool, bool, int64, int64) {
-	terms, ok := c.constraintTerms(tp)
-	if !ok || len(terms) == 0 {
-		return false, false, 0, 0
-	}
-	allInt := true
-	narrow := true
-	lo, hi := int64(posInf), int64(negInf)
-	for _, term := range terms {
-		b, ok := types.Unalias(term).Underlying().(*types.Basic)
-		if !ok || b.Info()&types.IsInteger == 0 {
-			allInt = false
-			break
-		}
-		tlo, thi, finite := basicBounds(b.Kind())
-		switch b.Kind() {
-		case types.Int8, types.Uint8, types.Int16, types.Uint16:
-		default:
-			narrow = false
-		}
-		if !finite {
-			if b.Kind() == types.Uint || b.Kind() == types.Uintptr || b.Kind() == types.Uint64 {
-				lo = minEndpoint(lo, 0)
-			} else {
-				lo = negInf
-			}
-			hi = posInf
-			continue
-		}
-		lo = minEndpoint(lo, tlo)
-		hi = maxEndpoint(hi, thi)
-	}
-	if !allInt {
-		return false, false, 0, 0
-	}
-	if !narrow {
-		lo, hi = negInf, posInf
-	}
-	return true, narrow, lo, hi
 }
 
 func basicBounds(kind types.BasicKind) (int64, int64, bool) {

@@ -1,6 +1,7 @@
 package json_time_omitempty_test
 
 import (
+	"errors"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -411,7 +412,8 @@ func runCLI(t *testing.T, binary, dir string) string {
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		if _, ok := err.(*exec.ExitError); !ok {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
 			t.Fatalf("run tmgocheck CLI: %v\n%s", err, output)
 		}
 	}
