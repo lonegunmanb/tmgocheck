@@ -9,6 +9,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
+	"math/big"
+	"math/bits"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -27,17 +30,48 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-type status uint8
-
 const (
-	statusUnknown status = iota
-	statusBounded
-	statusUnbounded
+	maxSafeAllocation = int64(1) << 20
+	maxLoopIterations = 32
+	maxLabelPasses    = 8
+	maxCopyDepth      = 8
+
+	negInf = math.MinInt64
+	posInf = math.MaxInt64
 )
 
+type value struct {
+	tainted bool
+	lo      int64
+	hi      int64
+}
+
+func unboundedValue(tainted bool) value {
+	return value{tainted: tainted, lo: negInf, hi: posInf}
+}
+
+func boundedValue(n int64) value {
+	if n <= negInf {
+		n = negInf + 1
+	}
+	if n >= posInf {
+		n = posInf - 1
+	}
+	return value{lo: n, hi: n}
+}
+
+func (v value) unsafe() bool {
+	if !v.tainted {
+		return false
+	}
+	return v.hi == posInf || v.hi > maxSafeAllocation
+}
+
 type flowState struct {
-	vars   map[types.Object]status
-	fields map[string]status
+	vars   map[types.Object]value
+	fields map[string]value
+	ptrs   map[types.Object]string
+	facts  map[string]value
 }
 
 type flowResult struct {
@@ -47,10 +81,25 @@ type flowResult struct {
 	conts  *flowState
 }
 
+type closureInfo struct {
+	lit *ast.FuncLit
+}
+
+type labelInfo struct {
+	incoming *flowState
+}
+
 type checker struct {
-	pass       *analysis.Pass
-	reported   map[token.Pos]bool
-	fieldRoots map[string]types.Object
+	pass          *analysis.Pass
+	reported      map[token.Pos]bool
+	keyRoots      map[string]types.Object
+	factDeps      map[string]map[string]bool
+	closures      map[types.Object]*closureInfo
+	closureList   []*closureInfo
+	closureActive map[*ast.FuncLit]bool
+	labels        map[string]*labelInfo
+	labelChanged  bool
+	rootCounter   int
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -59,9 +108,12 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	c := &checker{
-		pass:       pass,
-		reported:   make(map[token.Pos]bool),
-		fieldRoots: make(map[string]types.Object),
+		pass:          pass,
+		reported:      make(map[token.Pos]bool),
+		keyRoots:      make(map[string]types.Object),
+		factDeps:      make(map[string]map[string]bool),
+		closures:      make(map[types.Object]*closureInfo),
+		closureActive: make(map[*ast.FuncLit]bool),
 	}
 	insp.Preorder([]ast.Node{(*ast.File)(nil)}, func(node ast.Node) {
 		file, ok := node.(*ast.File)
@@ -80,7 +132,7 @@ func (c *checker) skipFile(file *ast.File) bool {
 	if c.pass == nil || c.pass.Fset == nil {
 		return false
 	}
-	return strings.HasSuffix(c.pass.Fset.Position(file.Pos()).Filename, "_test.go")
+	return strings.HasSuffix(c.pass.Fset.PositionFor(file.Pos(), false).Filename, "_test.go")
 }
 
 func (c *checker) checkFile(file *ast.File) {
@@ -90,9 +142,11 @@ func (c *checker) checkFile(file *ast.File) {
 			c.checkFuncDecl(typed)
 		case *ast.GenDecl:
 			if typed != nil && typed.Tok == token.VAR {
+				st := newFlowState()
+				params := map[types.Object]bool{}
 				for _, spec := range typed.Specs {
 					if vs, ok := spec.(*ast.ValueSpec); ok && vs != nil {
-						c.walkExprList(vs.Values, newFlowState(), map[types.Object]bool{})
+						c.walkExprList(vs.Values, st, params)
 					}
 				}
 			}
@@ -105,12 +159,44 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 		return
 	}
 	params := make(map[types.Object]bool)
-	st := newFlowState()
-	c.addFieldList(decl.Recv, params, st)
+	initial := newFlowState()
+	c.addFieldList(decl.Recv, params, initial)
 	if decl.Type != nil {
-		c.addFieldList(decl.Type.Params, params, st)
+		c.addFieldList(decl.Type.Params, params, initial)
 	}
-	c.walkBlock(decl.Body.List, st, params)
+
+	oldClosures := c.closures
+	oldClosureList := c.closureList
+	oldLabels := c.labels
+	oldChanged := c.labelChanged
+	c.closures = make(map[types.Object]*closureInfo)
+	c.closureList = nil
+	c.labels = make(map[string]*labelInfo)
+	c.labelChanged = false
+
+	var final flowResult
+	for pass := 0; pass < maxLabelPasses; pass++ {
+		c.labelChanged = false
+		st := initial.clone()
+		final = c.walkBlock(decl.Body.List, st, params)
+		if !c.labelChanged {
+			break
+		}
+	}
+	finalState := final.state
+	if finalState == nil {
+		finalState = initial.clone()
+	}
+	for _, info := range c.closureList {
+		if info != nil && info.lit != nil {
+			c.analyzeClosure(info.lit, finalState.clone(), params, nil, false)
+		}
+	}
+
+	c.closures = oldClosures
+	c.closureList = oldClosureList
+	c.labels = oldLabels
+	c.labelChanged = oldChanged
 }
 
 func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool, st *flowState) {
@@ -134,28 +220,127 @@ func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool
 			}
 			params[obj] = true
 			if st != nil {
-				st.vars[obj] = statusUnbounded
+				st.vars[obj] = c.paramInitialValue(obj.Type())
 			}
 		}
 	}
 }
 
-func (c *checker) analyzeFuncLit(lit *ast.FuncLit, st *flowState, params map[types.Object]bool) {
-	if lit == nil || lit.Body == nil {
+func (c *checker) registerClosure(obj types.Object, lit *ast.FuncLit) *closureInfo {
+	if c.closures == nil {
+		c.closures = make(map[types.Object]*closureInfo)
+	}
+	if info, ok := c.closures[obj]; ok && info != nil {
+		info.lit = lit
+		return info
+	}
+	info := &closureInfo{lit: lit}
+	c.closures[obj] = info
+	c.closureList = append(c.closureList, info)
+	return info
+}
+
+func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerParams map[types.Object]bool, argValues []value, mergeBack bool) {
+	if lit == nil || lit.Body == nil || caller == nil || c.closureActive[lit] {
 		return
 	}
-	childParams := cloneParams(params)
-	childState := st.clone()
-	if lit.Type != nil {
-		c.addFieldList(lit.Type.Params, childParams, childState)
+	c.closureActive[lit] = true
+	defer delete(c.closureActive, lit)
+
+	child := caller.clone()
+	childParams := cloneParams(callerParams)
+	paramIdx := 0
+	if lit.Type != nil && lit.Type.Params != nil {
+		for _, field := range lit.Type.Params.List {
+			if field == nil {
+				continue
+			}
+			if len(field.Names) == 0 {
+				paramIdx++
+				continue
+			}
+			for _, name := range field.Names {
+				if name != nil {
+					obj := c.pass.TypesInfo.Defs[name]
+					if obj == nil {
+						obj = c.pass.TypesInfo.Uses[name]
+					}
+					if obj != nil {
+						childParams[obj] = true
+						val := c.paramInitialValue(obj.Type())
+						if paramIdx < len(argValues) {
+							val = argValues[paramIdx]
+						}
+						child.vars[obj] = val
+					}
+				}
+				paramIdx++
+			}
+		}
 	}
-	c.walkBlock(lit.Body.List, childState, childParams)
+
+	oldLabels := c.labels
+	oldChanged := c.labelChanged
+	c.labels = make(map[string]*labelInfo)
+	c.labelChanged = false
+	c.walkBlock(lit.Body.List, child, childParams)
+	c.labels = oldLabels
+	c.labelChanged = oldChanged
+
+	if mergeBack {
+		captured := make(map[types.Object]bool)
+		for obj := range caller.vars {
+			captured[obj] = true
+		}
+		for obj := range callerParams {
+			captured[obj] = true
+		}
+		for obj := range captured {
+			if val, ok := child.vars[obj]; ok {
+				caller.vars[obj] = val
+			}
+		}
+		for key := range caller.fields {
+			if root := c.keyRoots[key]; root != nil && captured[root] {
+				delete(caller.fields, key)
+			}
+		}
+		for key, val := range child.fields {
+			if root := c.keyRoots[key]; root != nil && captured[root] {
+				caller.fields[key] = val
+			}
+		}
+		for obj := range caller.ptrs {
+			if captured[obj] {
+				delete(caller.ptrs, obj)
+			}
+		}
+		for obj, target := range child.ptrs {
+			if captured[obj] {
+				caller.ptrs[obj] = target
+			}
+		}
+		for _, obj := range captured {
+			prefix := varKey(obj)
+			for factKey := range caller.facts {
+				deps := c.factDeps[factKey]
+				for dep := range deps {
+					if strings.HasPrefix(dep, prefix) {
+						delete(caller.facts, factKey)
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 func newFlowState() *flowState {
 	return &flowState{
-		vars:   make(map[types.Object]status),
-		fields: make(map[string]status),
+		vars:   make(map[types.Object]value),
+		fields: make(map[string]value),
+		ptrs:   make(map[types.Object]string),
+		facts:  make(map[string]value),
 	}
 }
 
@@ -174,11 +359,17 @@ func (st *flowState) clone() *flowState {
 	if st == nil {
 		return out
 	}
-	for obj, s := range st.vars {
-		out.vars[obj] = s
+	for obj, v := range st.vars {
+		out.vars[obj] = v
 	}
-	for key, s := range st.fields {
-		out.fields[key] = s
+	for key, v := range st.fields {
+		out.fields[key] = v
+	}
+	for obj, target := range st.ptrs {
+		out.ptrs[obj] = target
+	}
+	for key, v := range st.facts {
+		out.facts[key] = v
 	}
 	return out
 }
@@ -191,29 +382,62 @@ func (c *checker) joinStates(a, b *flowState, params map[types.Object]bool) *flo
 		return a.clone()
 	}
 	out := newFlowState()
+	seenVars := make(map[types.Object]bool)
 	for obj := range a.vars {
-		out.vars[obj] = mergeStatus(statusForVar(a, obj, params), statusForVar(b, obj, params))
+		seenVars[obj] = true
 	}
 	for obj := range b.vars {
-		if _, ok := out.vars[obj]; !ok {
-			out.vars[obj] = mergeStatus(statusForVar(a, obj, params), statusForVar(b, obj, params))
-		}
+		seenVars[obj] = true
 	}
+	for obj := range seenVars {
+		va := c.stateVarValue(a, obj, params)
+		vb := c.stateVarValue(b, obj, params)
+		out.vars[obj] = joinValue(va, vb)
+	}
+	seenFields := make(map[string]bool)
 	for key := range a.fields {
-		out.fields[key] = mergeStatus(
-			c.statusForField(a, key, params),
-			c.statusForField(b, key, params),
-		)
+		seenFields[key] = true
 	}
 	for key := range b.fields {
-		if _, ok := out.fields[key]; !ok {
-			out.fields[key] = mergeStatus(
-				c.statusForField(a, key, params),
-				c.statusForField(b, key, params),
-			)
+		seenFields[key] = true
+	}
+	for key := range seenFields {
+		va := c.stateFieldValue(a, key, params)
+		vb := c.stateFieldValue(b, key, params)
+		out.fields[key] = joinValue(va, vb)
+	}
+	for obj, ta := range a.ptrs {
+		if tb, ok := b.ptrs[obj]; ok && tb == ta {
+			out.ptrs[obj] = ta
+		}
+	}
+	for key, va := range a.facts {
+		if vb, ok := b.facts[key]; ok {
+			out.facts[key] = joinValue(va, vb)
 		}
 	}
 	return out
+}
+
+func (c *checker) stateVarValue(st *flowState, obj types.Object, params map[types.Object]bool) value {
+	if st != nil {
+		if v, ok := st.vars[obj]; ok {
+			return v
+		}
+	}
+	if params[obj] {
+		return c.paramInitialValue(obj.Type())
+	}
+	return value{}
+}
+
+func (c *checker) stateFieldValue(st *flowState, key string, params map[types.Object]bool) value {
+	if st != nil {
+		if v, ok := st.fields[key]; ok {
+			return v
+		}
+	}
+	return c.defaultStorageValue(st, c.keyRoots[key], params)
 }
 
 func (c *checker) joinOptional(a, b *flowState, params map[types.Object]bool) *flowState {
@@ -226,50 +450,385 @@ func (c *checker) joinOptional(a, b *flowState, params map[types.Object]bool) *f
 	return c.joinStates(a, b, params)
 }
 
-func statusForVar(st *flowState, obj types.Object, params map[types.Object]bool) status {
-	if st != nil {
-		if s, ok := st.vars[obj]; ok {
-			return s
-		}
+func joinValue(a, b value) value {
+	return value{
+		tainted: a.tainted || b.tainted,
+		lo:      minEndpoint(a.lo, b.lo),
+		hi:      maxEndpoint(a.hi, b.hi),
 	}
-	if params[obj] {
-		return statusUnbounded
-	}
-	return statusUnknown
 }
 
-func (c *checker) statusForField(st *flowState, key string, params map[types.Object]bool) status {
-	if st != nil {
-		if s, ok := st.fields[key]; ok {
-			return s
-		}
+func minEndpoint(a, b int64) int64 {
+	if a == negInf || b == negInf {
+		return negInf
 	}
-	return c.defaultFieldStatus(c.fieldRoots[key], st, params)
-}
-
-func (c *checker) defaultFieldStatus(root types.Object, st *flowState, params map[types.Object]bool) status {
-	if root == nil {
-		return statusUnknown
-	}
-	if params[root] {
-		return statusUnbounded
-	}
-	if st != nil {
-		if s, ok := st.vars[root]; ok && s == statusUnbounded {
-			return statusUnbounded
-		}
-	}
-	return statusUnknown
-}
-
-func mergeStatus(a, b status) status {
-	if a == b {
+	if a < b {
 		return a
 	}
-	if a == statusUnbounded || b == statusUnbounded {
-		return statusUnbounded
+	return b
+}
+
+func maxEndpoint(a, b int64) int64 {
+	if a == posInf || b == posInf {
+		return posInf
 	}
-	return statusUnknown
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func valuesEqual(a, b value) bool {
+	return a.tainted == b.tainted && a.lo == b.lo && a.hi == b.hi
+}
+
+func statesEqual(a, b *flowState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if len(a.vars) != len(b.vars) || len(a.fields) != len(b.fields) ||
+		len(a.ptrs) != len(b.ptrs) || len(a.facts) != len(b.facts) {
+		return false
+	}
+	for obj, va := range a.vars {
+		vb, ok := b.vars[obj]
+		if !ok || !valuesEqual(va, vb) {
+			return false
+		}
+	}
+	for key, va := range a.fields {
+		vb, ok := b.fields[key]
+		if !ok || !valuesEqual(va, vb) {
+			return false
+		}
+	}
+	for obj, ta := range a.ptrs {
+		if tb, ok := b.ptrs[obj]; !ok || ta != tb {
+			return false
+		}
+	}
+	for key, va := range a.facts {
+		vb, ok := b.facts[key]
+		if !ok || !valuesEqual(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) paramInitialValue(t types.Type) value {
+	v := unboundedValue(true)
+	basic, ok := c.basicType(t)
+	if !ok {
+		return v
+	}
+	switch basic.Kind() {
+	case types.Int8:
+		v.lo, v.hi = -128, 127
+	case types.Uint8:
+		v.lo, v.hi = 0, 255
+	case types.Int16:
+		v.lo, v.hi = -32768, 32767
+	case types.Uint16:
+		v.lo, v.hi = 0, 65535
+	case types.Int32:
+		v.lo, v.hi = -2147483648, 2147483647
+	case types.Uint32:
+		v.lo, v.hi = 0, 4294967295
+	case types.Uint, types.Uintptr, types.Uint64:
+		v.lo = 0
+		v.hi = posInf
+	}
+	return v
+}
+
+func (c *checker) basicType(t types.Type) (*types.Basic, bool) {
+	if t == nil {
+		return nil, false
+	}
+	b, ok := types.Unalias(t).Underlying().(*types.Basic)
+	return b, ok
+}
+
+func (c *checker) applyTypeBounds(v value, t types.Type) value {
+	b, ok := c.basicType(t)
+	if !ok {
+		return v
+	}
+	switch b.Kind() {
+	case types.Int8:
+		return clampToBounds(v, -128, 127)
+	case types.Uint8:
+		return clampToBounds(v, 0, 255)
+	case types.Int16:
+		return clampToBounds(v, -32768, 32767)
+	case types.Uint16:
+		return clampToBounds(v, 0, 65535)
+	case types.Int32:
+		return clampToBounds(v, -2147483648, 2147483647)
+	case types.Uint32:
+		return clampToBounds(v, 0, 4294967295)
+	case types.Uint, types.Uintptr, types.Uint64:
+		v.lo = maxEndpoint(v.lo, 0)
+	}
+	return v
+}
+
+func clampToBounds(v value, lo, hi int64) value {
+	if v.lo == negInf && v.hi == posInf {
+		return value{tainted: v.tainted, lo: lo, hi: hi}
+	}
+	if v.lo > hi || v.hi < lo {
+		return value{tainted: v.tainted, lo: lo, hi: hi}
+	}
+	v.lo = maxEndpoint(v.lo, lo)
+	v.hi = minEndpoint(v.hi, hi)
+	if v.lo > v.hi {
+		v.lo, v.hi = lo, hi
+	}
+	return v
+}
+
+func (c *checker) registerKey(key string, root types.Object) {
+	if key == "" || root == nil {
+		return
+	}
+	if c.keyRoots == nil {
+		c.keyRoots = make(map[string]types.Object)
+	}
+	c.keyRoots[key] = root
+}
+
+func varKey(obj types.Object) string {
+	return fmt.Sprintf("v:%p", obj)
+}
+
+func fieldID(field *types.Var) string {
+	return fmt.Sprintf("f:%p", field)
+}
+
+func (c *checker) defaultStorageValue(st *flowState, root types.Object, params map[types.Object]bool) value {
+	if root == nil {
+		return value{}
+	}
+	if params[root] {
+		return unboundedValue(true)
+	}
+	if st != nil {
+		if v, ok := st.vars[root]; ok && v.tainted {
+			return unboundedValue(true)
+		}
+	}
+	return value{}
+}
+
+func (c *checker) lookupStorage(st *flowState, key string, root types.Object, t types.Type, params map[types.Object]bool) value {
+	var v value
+	if root != nil && key == varKey(root) {
+		if stored, ok := st.vars[root]; ok {
+			v = stored
+		} else {
+			v = c.defaultStorageValue(st, root, params)
+		}
+	} else if stored, ok := st.fields[key]; ok {
+		v = stored
+	} else {
+		v = c.defaultStorageValue(st, root, params)
+	}
+	return c.applyTypeBounds(v, t)
+}
+
+func (c *checker) setStorageNoInvalidate(st *flowState, key string, root types.Object, t types.Type, v value) {
+	v = c.applyTypeBounds(v, t)
+	if root != nil && key == varKey(root) {
+		st.vars[root] = v
+	} else {
+		st.fields[key] = v
+	}
+}
+
+func (c *checker) storeStorage(st *flowState, key string, root types.Object, t types.Type, v value) {
+	c.invalidateFactsKey(st, key)
+	c.setStorageNoInvalidate(st, key, root, t, v)
+}
+
+func (c *checker) invalidateFactsKey(st *flowState, changed string) {
+	if st == nil || changed == "" {
+		return
+	}
+	for factKey := range st.facts {
+		deps := c.factDeps[factKey]
+		for dep := range deps {
+			if depMatchesChange(dep, changed) {
+				delete(st.facts, factKey)
+				break
+			}
+		}
+	}
+}
+
+func depMatchesChange(dep, changed string) bool {
+	if dep == changed {
+		return true
+	}
+	return strings.HasPrefix(dep, changed+".") ||
+		strings.HasPrefix(dep, changed+"[") ||
+		strings.HasPrefix(dep, changed+":")
+}
+
+func (c *checker) resetFieldsPrefix(st *flowState, prefix string, root types.Object) {
+	if st == nil {
+		return
+	}
+	for key := range st.fields {
+		if key == prefix || strings.HasPrefix(key, prefix+".") || strings.HasPrefix(key, prefix+"[") {
+			delete(st.fields, key)
+		}
+	}
+	c.registerKey(prefix, root)
+}
+
+func (c *checker) newObjectKey(obj types.Object) string {
+	c.rootCounter++
+	key := fmt.Sprintf("new:%d:%p", c.rootCounter, obj)
+	c.registerKey(key, obj)
+	return key
+}
+
+func (c *checker) ptrTargetKey(obj types.Object, st *flowState) (string, types.Object) {
+	if st != nil {
+		if target, ok := st.ptrs[obj]; ok {
+			root := c.keyRoots[target]
+			if root == nil {
+				root = obj
+			}
+			return target, root
+		}
+	}
+	c.registerKey(varKey(obj), obj)
+	return varKey(obj), obj
+}
+
+func (c *checker) exprLocKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	expr = unwrapParens(expr)
+	switch e := expr.(type) {
+	case *ast.Ident:
+		obj := c.objectForIdent(e)
+		v, ok := obj.(*types.Var)
+		if !ok || v == nil {
+			return "", nil, false
+		}
+		return c.ptrTargetKey(v, st)
+	case *ast.SelectorExpr:
+		return c.selectorKey(e, st, params)
+	case *ast.IndexExpr:
+		baseKey, root, ok := c.exprLocKey(e.X, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		key := baseKey + "[]"
+		c.registerKey(key, root)
+		return key, root, true
+	case *ast.StarExpr:
+		return c.starKey(e, st, params)
+	}
+	return "", nil, false
+}
+
+func (c *checker) selectorKey(sel *ast.SelectorExpr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	if sel == nil || sel.Sel == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return "", nil, false
+	}
+	selection := c.pass.TypesInfo.Selections[sel]
+	if selection == nil || selection.Kind() != types.FieldVal {
+		return "", nil, false
+	}
+	baseKey, root, ok := c.exprLocKey(sel.X, st, params)
+	if !ok {
+		return "", nil, false
+	}
+	baseType := c.pass.TypesInfo.TypeOf(sel.X)
+	fields, ok := c.fieldPathByIndex(baseType, selection.Index())
+	if !ok {
+		if field, ok := selection.Obj().(*types.Var); ok {
+			fields = []*types.Var{field}
+		} else {
+			return "", nil, false
+		}
+	}
+	key := baseKey
+	for _, field := range fields {
+		key += "." + fieldID(field)
+	}
+	c.registerKey(key, root)
+	return key, root, true
+}
+
+func (c *checker) starKey(star *ast.StarExpr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	if star == nil {
+		return "", nil, false
+	}
+	x := unwrapParens(star.X)
+	if id, ok := x.(*ast.Ident); ok {
+		if obj := c.objectForIdent(id); obj != nil {
+			if target, ok := st.ptrs[obj]; ok {
+				root := c.keyRoots[target]
+				if root == nil {
+					root = obj
+				}
+				return target, root, true
+			}
+		}
+	}
+	key, root, ok := c.exprLocKey(x, st, params)
+	if !ok {
+		return "", nil, false
+	}
+	c.registerKey(key, root)
+	return key, root, true
+}
+
+func (c *checker) fieldPathByIndex(t types.Type, index []int) ([]*types.Var, bool) {
+	if t == nil || len(index) == 0 {
+		return nil, false
+	}
+	cur := c.derefType(types.Unalias(t))
+	out := make([]*types.Var, 0, len(index))
+	for _, idx := range index {
+		st := structUnderlying(cur)
+		if st == nil || idx < 0 || idx >= st.NumFields() {
+			return nil, false
+		}
+		field := st.Field(idx)
+		out = append(out, field)
+		cur = c.derefType(types.Unalias(field.Type()))
+	}
+	return out, true
+}
+
+func (c *checker) derefType(t types.Type) types.Type {
+	if ptr, ok := types.Unalias(t).(*types.Pointer); ok {
+		return types.Unalias(ptr.Elem())
+	}
+	return types.Unalias(t)
+}
+
+func structUnderlying(t types.Type) *types.Struct {
+	if t == nil {
+		return nil
+	}
+	st, _ := types.Unalias(t).Underlying().(*types.Struct)
+	return st
+}
+
+func (c *checker) objectForIdent(id *ast.Ident) types.Object {
+	if id == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return nil
+	}
+	if obj := c.pass.TypesInfo.Uses[id]; obj != nil {
+		return obj
+	}
+	return c.pass.TypesInfo.Defs[id]
 }
 
 func (c *checker) walkBlock(stmts []ast.Stmt, st *flowState, params map[types.Object]bool) flowResult {
@@ -306,10 +865,13 @@ func (c *checker) walkStmt(stmt ast.Stmt, st *flowState, params map[types.Object
 		}
 		return flowResult{state: st}
 	case *ast.ReturnStmt:
-		c.walkExprList(typed.Results, st, params)
+		for _, result := range typed.Results {
+			c.analyzeReturnedClosure(result, st, params)
+			c.walkExpr(result, st, params)
+		}
 		return flowResult{state: st, exits: true}
 	case *ast.BranchStmt:
-		return c.walkBranch(typed, st)
+		return c.walkBranch(typed, st, params)
 	case *ast.BlockStmt:
 		return c.walkBlock(typed.List, st, params)
 	case *ast.IfStmt:
@@ -338,13 +900,24 @@ func (c *checker) walkStmt(stmt ast.Stmt, st *flowState, params map[types.Object
 		c.walkExpr(typed.X, st, params)
 		return flowResult{state: st}
 	case *ast.LabeledStmt:
-		return c.walkStmt(typed.Stmt, st, params)
+		return c.walkLabeled(typed, st, params)
 	default:
 		return flowResult{state: st}
 	}
 }
 
-func (c *checker) walkBranch(stmt *ast.BranchStmt, st *flowState) flowResult {
+func (c *checker) analyzeReturnedClosure(expr ast.Expr, st *flowState, params map[types.Object]bool) {
+	expr = unwrapParens(expr)
+	if id, ok := expr.(*ast.Ident); ok {
+		if obj := c.objectForIdent(id); obj != nil {
+			if info, ok := c.closures[obj]; ok && info != nil && info.lit != nil {
+				c.analyzeClosure(info.lit, st.clone(), params, nil, false)
+			}
+		}
+	}
+}
+
+func (c *checker) walkBranch(stmt *ast.BranchStmt, st *flowState, params map[types.Object]bool) flowResult {
 	if stmt == nil || stmt.Tok == token.FALLTHROUGH {
 		return flowResult{state: st}
 	}
@@ -353,9 +926,51 @@ func (c *checker) walkBranch(stmt *ast.BranchStmt, st *flowState) flowResult {
 		return flowResult{state: st, exits: true, breaks: st.clone()}
 	case token.CONTINUE:
 		return flowResult{state: st, exits: true, conts: st.clone()}
+	case token.GOTO:
+		if stmt.Label != nil {
+			c.updateLabelIncoming(stmt.Label.Name, st, params)
+		}
+		return flowResult{state: st, exits: true}
 	default:
 		return flowResult{state: st, exits: true}
 	}
+}
+
+func (c *checker) updateLabelIncoming(name string, st *flowState, params map[types.Object]bool) {
+	if name == "" || st == nil {
+		return
+	}
+	if c.labels == nil {
+		c.labels = make(map[string]*labelInfo)
+	}
+	info := c.labels[name]
+	if info == nil {
+		info = &labelInfo{}
+		c.labels[name] = info
+	}
+	if info.incoming == nil {
+		info.incoming = st.clone()
+		c.labelChanged = true
+		return
+	}
+	joined := c.joinStates(info.incoming, st, params)
+	if !statesEqual(joined, info.incoming) {
+		info.incoming = joined
+		c.labelChanged = true
+	}
+}
+
+func (c *checker) walkLabeled(stmt *ast.LabeledStmt, st *flowState, params map[types.Object]bool) flowResult {
+	if stmt == nil {
+		return flowResult{state: st}
+	}
+	entry := st.clone()
+	if stmt.Label != nil && c.labels != nil {
+		if info := c.labels[stmt.Label.Name]; info != nil && info.incoming != nil {
+			entry = c.joinStates(entry, info.incoming, params)
+		}
+	}
+	return c.walkStmt(stmt.Stmt, entry, params)
 }
 
 func (c *checker) walkExprList(exprs []ast.Expr, st *flowState, params map[types.Object]bool) {
@@ -369,86 +984,416 @@ func (c *checker) walkAssign(stmt *ast.AssignStmt, st *flowState, params map[typ
 		return st
 	}
 	for _, lhs := range stmt.Lhs {
-		c.walkExpr(lhs, st, params)
+		if _, ok := lhs.(*ast.Ident); !ok {
+			c.walkExpr(lhs, st, params)
+		}
 	}
-	c.walkExprList(stmt.Rhs, st, params)
-	if stmt.Tok != token.ASSIGN && stmt.Tok != token.DEFINE {
-		c.applyCompoundAssign(stmt, st, params)
-		return st
-	}
-	if len(stmt.Lhs) != len(stmt.Rhs) {
-		for _, lhs := range stmt.Lhs {
-			c.assignTarget(lhs, statusUnknown, st, params)
+	if stmt.Tok == token.DEFINE || stmt.Tok == token.ASSIGN {
+		if len(stmt.Lhs) == len(stmt.Rhs) {
+			values := make([]value, len(stmt.Rhs))
+			isSpecial := make([]bool, len(stmt.Rhs))
+			for i, rhs := range stmt.Rhs {
+				values[i], isSpecial[i] = c.walkAssignRHS(rhs, stmt.Lhs[i], st, params)
+			}
+			for i, lhs := range stmt.Lhs {
+				if isSpecial[i] {
+					continue
+				}
+				c.assignValueToTarget(lhs, values[i], st, params)
+			}
+			return st
+		}
+		if len(stmt.Lhs) == 2 && len(stmt.Rhs) == 1 {
+			rhs := stmt.Rhs[0]
+			c.walkExpr(rhs, st, params)
+			val := c.classify(rhs, st, params)
+			c.assignValueToTarget(stmt.Lhs[0], val, st, params)
+			c.assignValueToTarget(stmt.Lhs[1], value{}, st, params)
+			return st
+		}
+		for i, rhs := range stmt.Rhs {
+			c.walkExpr(rhs, st, params)
+			val := c.classify(rhs, st, params)
+			if i < len(stmt.Lhs) {
+				c.assignValueToTarget(stmt.Lhs[i], val, st, params)
+			}
 		}
 		return st
 	}
-	statuses := make([]status, len(stmt.Rhs))
-	for i, rhs := range stmt.Rhs {
-		statuses[i] = c.classify(rhs, st, params)
+	for _, rhs := range stmt.Rhs {
+		c.walkExpr(rhs, st, params)
 	}
-	for i, lhs := range stmt.Lhs {
-		c.assignTarget(lhs, statuses[i], st, params)
+	if len(stmt.Lhs) != len(stmt.Rhs) {
+		for _, lhs := range stmt.Lhs {
+			c.assignValueToTarget(lhs, value{}, st, params)
+		}
+		return st
+	}
+	for i := range stmt.Lhs {
+		lhsVal := c.classify(stmt.Lhs[i], st, params)
+		rhsVal := c.classify(stmt.Rhs[i], st, params)
+		out := combineArithValues(lhsVal, rhsVal)
+		c.assignValueToTarget(stmt.Lhs[i], out, st, params)
 	}
 	return st
 }
 
-func (c *checker) applyCompoundAssign(stmt *ast.AssignStmt, st *flowState, params map[types.Object]bool) {
-	if stmt == nil || len(stmt.Lhs) != len(stmt.Rhs) {
+// walkAssignRHS evaluates an assignment RHS and handles closure/pointer/struct
+// special targets. It returns true when the target was fully handled here.
+func (c *checker) walkAssignRHS(rhs ast.Expr, lhs ast.Expr, st *flowState, params map[types.Object]bool) (value, bool) {
+	rhs = unwrapParens(rhs)
+	lhsObj := c.identVar(lhs)
+	if lit, ok := rhs.(*ast.FuncLit); ok {
+		if lhsObj != nil {
+			c.registerClosure(lhsObj, lit)
+			delete(st.ptrs, lhsObj)
+			st.vars[lhsObj] = value{}
+			c.invalidateFactsKey(st, varKey(lhsObj))
+			return value{}, true
+		}
+		c.analyzeClosure(lit, st, params, nil, false)
+		return value{}, false
+	}
+	if lhsObj != nil {
+		if isPointerType(lhsObj.Type()) {
+			c.walkExpr(rhs, st, params)
+			c.assignPointerVar(lhsObj, rhs, st, params)
+			return value{}, true
+		}
+		if lit, ok := compositeExpr(rhs); ok && structUnderlying(compositeType(c.pass, lit)) != nil {
+			c.walkCompositeElements(lit, st, params)
+			c.assignStructComposite(lhsObj, lit, st, params)
+			return value{}, true
+		}
+		if structUnderlying(lhsObj.Type()) != nil {
+			if srcKey, srcRoot, ok := c.structSourceKey(rhs, st, params); ok {
+				c.walkExpr(rhs, st, params)
+				c.assignStructCopy(lhsObj, srcKey, srcRoot, st, params)
+				return value{}, true
+			}
+		}
+	}
+	if _, ok := lhs.(*ast.SelectorExpr); ok {
+		if lit, ok := compositeExpr(rhs); ok && structUnderlying(compositeType(c.pass, lit)) != nil {
+			c.walkCompositeElements(lit, st, params)
+			if key, root, ok := c.selectorKey(lhs.(*ast.SelectorExpr), st, params); ok {
+				c.resetFieldsPrefix(st, key, root)
+				c.invalidateFactsKey(st, key)
+				c.initCompositeLiteral(key, root, lit, st, params)
+				return value{}, true
+			}
+		}
+	}
+	c.walkExpr(rhs, st, params)
+	return c.classify(rhs, st, params), false
+}
+
+func (c *checker) identVar(expr ast.Expr) *types.Var {
+	expr = unwrapParens(expr)
+	id, ok := expr.(*ast.Ident)
+	if !ok || id == nil {
+		return nil
+	}
+	obj := c.objectForIdent(id)
+	v, _ := obj.(*types.Var)
+	if v == nil || v.Name() == "_" {
+		return nil
+	}
+	return v
+}
+
+func isPointerType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, ok := types.Unalias(t).Underlying().(*types.Pointer)
+	return ok
+}
+
+func compositeExpr(expr ast.Expr) (*ast.CompositeLit, bool) {
+	expr = unwrapParens(expr)
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		return e, true
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			if lit, ok := unwrapParens(e.X).(*ast.CompositeLit); ok {
+				return lit, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func compositeType(pass *analysis.Pass, lit *ast.CompositeLit) types.Type {
+	if pass == nil || pass.TypesInfo == nil || lit == nil {
+		return nil
+	}
+	return pass.TypesInfo.TypeOf(lit)
+}
+
+func (c *checker) walkCompositeElements(lit *ast.CompositeLit, st *flowState, params map[types.Object]bool) {
+	if lit == nil {
 		return
 	}
-	for i := range stmt.Lhs {
-		lhsStatus := c.classify(stmt.Lhs[i], st, params)
-		rhsStatus := c.classify(stmt.Rhs[i], st, params)
-		c.assignTarget(stmt.Lhs[i], combineArith(lhsStatus, rhsStatus), st, params)
+	for _, elt := range lit.Elts {
+		switch e := elt.(type) {
+		case *ast.KeyValueExpr:
+			if e != nil {
+				if _, ok := e.Key.(*ast.Ident); !ok {
+					c.walkExpr(e.Key, st, params)
+				}
+				c.walkExpr(e.Value, st, params)
+			}
+		default:
+			if expr, ok := elt.(ast.Expr); ok {
+				c.walkExpr(expr, st, params)
+			}
+		}
 	}
 }
 
-func (c *checker) assignTarget(lhs ast.Expr, value status, st *flowState, params map[types.Object]bool) {
-	if lhs == nil || st == nil {
+func (c *checker) assignPointerVar(obj *types.Var, rhs ast.Expr, st *flowState, params map[types.Object]bool) {
+	rhs = unwrapParens(rhs)
+	if lit, ok := compositeExpr(rhs); ok {
+		newKey := c.newObjectKey(obj)
+		c.resetFieldsPrefix(st, newKey, obj)
+		st.ptrs[obj] = newKey
+		st.vars[obj] = value{}
+		c.invalidateFactsKey(st, varKey(obj))
+		c.initCompositeLiteral(newKey, obj, lit, st, params)
 		return
 	}
+	if target, root, ok := c.pointerTargetFromExpr(rhs, st, params); ok {
+		st.ptrs[obj] = target
+		st.vars[obj] = value{}
+		c.invalidateFactsKey(st, varKey(obj))
+		c.registerKey(target, root)
+		return
+	}
+	delete(st.ptrs, obj)
+	c.resetFieldsPrefix(st, varKey(obj), obj)
+	st.vars[obj] = value{}
+	c.invalidateFactsKey(st, varKey(obj))
+}
+
+func (c *checker) pointerTargetFromExpr(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	expr = unwrapParens(expr)
+	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.AND {
+		return c.exprLocKey(un.X, st, params)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		obj := c.objectForIdent(id)
+		if v, ok := obj.(*types.Var); ok && v != nil {
+			return c.ptrTargetKey(v, st)
+		}
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		return c.selectorKey(sel, st, params)
+	}
+	return "", nil, false
+}
+
+func (c *checker) structSourceKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, bool) {
+	expr = unwrapParens(expr)
+	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.AND {
+		return "", nil, false
+	}
+	if star, ok := expr.(*ast.StarExpr); ok {
+		return c.starKey(star, st, params)
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		obj := c.objectForIdent(id)
+		if v, ok := obj.(*types.Var); ok && v != nil && structUnderlying(v.Type()) != nil {
+			c.registerKey(varKey(v), v)
+			return varKey(v), v, true
+		}
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		if c.pass.TypesInfo != nil && structUnderlying(c.pass.TypesInfo.TypeOf(sel)) != nil {
+			return c.selectorKey(sel, st, params)
+		}
+	}
+	return "", nil, false
+}
+
+func (c *checker) assignStructComposite(obj *types.Var, lit *ast.CompositeLit, st *flowState, params map[types.Object]bool) {
+	targetKey := varKey(obj)
+	c.registerKey(targetKey, obj)
+	c.resetFieldsPrefix(st, targetKey, obj)
+	delete(st.ptrs, obj)
+	st.vars[obj] = value{}
+	c.invalidateFactsKey(st, targetKey)
+	c.initCompositeLiteral(targetKey, obj, lit, st, params)
+}
+
+func (c *checker) assignStructCopy(obj *types.Var, srcKey string, srcRoot types.Object, st *flowState, params map[types.Object]bool) {
+	targetKey := varKey(obj)
+	c.registerKey(targetKey, obj)
+	c.resetFieldsPrefix(st, targetKey, obj)
+	delete(st.ptrs, obj)
+	st.vars[obj] = value{}
+	c.invalidateFactsKey(st, targetKey)
+	c.copyStructFields(srcKey, srcRoot, obj.Type(), targetKey, obj, obj.Type(), st, params, 0)
+}
+
+func (c *checker) copyStructFields(srcKey string, srcRoot types.Object, srcType types.Type, dstKey string, dstRoot types.Object, dstType types.Type, st *flowState, params map[types.Object]bool, depth int) {
+	stStruct := structUnderlying(srcType)
+	if stStruct == nil || depth > maxCopyDepth {
+		return
+	}
+	for i := 0; i < stStruct.NumFields(); i++ {
+		f := stStruct.Field(i)
+		srcFieldKey := srcKey + "." + fieldID(f)
+		dstFieldKey := dstKey + "." + fieldID(f)
+		c.registerKey(srcFieldKey, srcRoot)
+		c.registerKey(dstFieldKey, dstRoot)
+		var val value
+		if stored, ok := st.fields[srcFieldKey]; ok {
+			val = stored
+		} else {
+			val = c.defaultStorageValue(st, srcRoot, params)
+		}
+		val = c.applyTypeBounds(val, f.Type())
+		st.fields[dstFieldKey] = val
+		if structUnderlying(f.Type()) != nil {
+			c.copyStructFields(srcFieldKey, srcRoot, f.Type(), dstFieldKey, dstRoot, f.Type(), st, params, depth+1)
+		}
+	}
+}
+
+func (c *checker) initCompositeLiteral(targetKey string, root types.Object, lit *ast.CompositeLit, st *flowState, params map[types.Object]bool) {
+	if lit == nil {
+		return
+	}
+	structType := structUnderlying(compositeType(c.pass, lit))
+	if structType == nil {
+		return
+	}
+	specified := make(map[string]ast.Expr)
+	var unkeyed []ast.Expr
+	for _, elt := range lit.Elts {
+		switch e := elt.(type) {
+		case *ast.KeyValueExpr:
+			if e == nil {
+				continue
+			}
+			if id, ok := e.Key.(*ast.Ident); ok {
+				specified[id.Name] = e.Value
+			}
+		default:
+			if expr, ok := elt.(ast.Expr); ok {
+				unkeyed = append(unkeyed, expr)
+			}
+		}
+	}
+	unkeyedIdx := 0
+	for i := 0; i < structType.NumFields(); i++ {
+		f := structType.Field(i)
+		childKey := targetKey + "." + fieldID(f)
+		c.registerKey(childKey, root)
+		if expr, ok := specified[f.Name()]; ok {
+			c.initFieldFromExpr(childKey, root, f.Type(), expr, st, params, 0)
+			continue
+		}
+		if len(specified) == 0 && unkeyedIdx < len(unkeyed) {
+			c.initFieldFromExpr(childKey, root, f.Type(), unkeyed[unkeyedIdx], st, params, 0)
+			unkeyedIdx++
+			continue
+		}
+		c.initZeroField(childKey, root, f.Type(), st, 0)
+	}
+}
+
+func (c *checker) initFieldFromExpr(targetKey string, root types.Object, fieldType types.Type, expr ast.Expr, st *flowState, params map[types.Object]bool, depth int) {
+	if depth > maxCopyDepth {
+		return
+	}
+	expr = unwrapParens(expr)
+	if lit, ok := compositeExpr(expr); ok && structUnderlying(compositeType(c.pass, lit)) != nil {
+		c.resetFieldsPrefix(st, targetKey, root)
+		c.initCompositeLiteral(targetKey, root, lit, st, params)
+		return
+	}
+	if structUnderlying(fieldType) != nil {
+		if srcKey, srcRoot, ok := c.structSourceKey(expr, st, params); ok {
+			c.resetFieldsPrefix(st, targetKey, root)
+			c.copyStructFields(srcKey, srcRoot, fieldType, targetKey, root, fieldType, st, params, depth+1)
+			return
+		}
+	}
+	val := c.classify(expr, st, params)
+	c.storeStorage(st, targetKey, root, fieldType, val)
+}
+
+func (c *checker) initZeroField(targetKey string, root types.Object, fieldType types.Type, st *flowState, depth int) {
+	if depth > maxCopyDepth {
+		return
+	}
+	if structType := structUnderlying(fieldType); structType != nil {
+		for i := 0; i < structType.NumFields(); i++ {
+			f := structType.Field(i)
+			childKey := targetKey + "." + fieldID(f)
+			c.registerKey(childKey, root)
+			c.initZeroField(childKey, root, f.Type(), st, depth+1)
+		}
+		return
+	}
+	if _, ok := c.basicType(fieldType); ok {
+		c.setStorageNoInvalidate(st, targetKey, root, fieldType, boundedValue(0))
+		return
+	}
+	c.setStorageNoInvalidate(st, targetKey, root, fieldType, value{})
+}
+
+func (c *checker) finishAssignRHS(rhs ast.Expr, st *flowState, params map[types.Object]bool) value {
+	c.walkExpr(rhs, st, params)
+	return c.classify(rhs, st, params)
+}
+
+func (c *checker) assignValueToTarget(lhs ast.Expr, val value, st *flowState, params map[types.Object]bool) {
 	lhs = unwrapParens(lhs)
-	switch typed := lhs.(type) {
+	switch target := lhs.(type) {
 	case *ast.Ident:
-		obj := c.objectForIdent(typed)
-		if obj == nil || obj.Name() == "_" {
+		obj := c.objectForIdent(target)
+		v, ok := obj.(*types.Var)
+		if !ok || v == nil || v.Name() == "_" {
 			return
 		}
-		if _, ok := obj.(*types.Var); !ok {
-			return
-		}
-		st.vars[obj] = value
-		c.invalidateFieldRoot(st, obj)
+		delete(st.ptrs, v)
+		c.invalidateFactsKey(st, varKey(v))
+		c.resetFieldsPrefix(st, varKey(v), v)
+		st.vars[v] = c.applyTypeBounds(val, v.Type())
 	case *ast.SelectorExpr:
-		key, _, ok := c.selectorKey(typed)
+		key, root, ok := c.selectorKey(target, st, params)
 		if !ok {
 			return
 		}
-		st.fields[key] = value
-		c.invalidateFieldPrefix(st, key+".")
-	}
-}
-
-func (c *checker) invalidateFieldRoot(st *flowState, root types.Object) {
-	if st == nil || root == nil {
-		return
-	}
-	prefix := fmt.Sprintf("v:%p.", root)
-	for key := range st.fields {
-		if strings.HasPrefix(key, prefix) {
-			delete(st.fields, key)
+		c.invalidateFactsKey(st, key)
+		c.resetFieldsPrefix(st, key, root)
+		fieldType := types.Type(nil)
+		if c.pass.TypesInfo != nil {
+			fieldType = c.pass.TypesInfo.TypeOf(target)
 		}
-	}
-}
-
-func (c *checker) invalidateFieldPrefix(st *flowState, prefix string) {
-	if st == nil {
-		return
-	}
-	for key := range st.fields {
-		if strings.HasPrefix(key, prefix) {
-			delete(st.fields, key)
+		c.storeStorage(st, key, root, fieldType, val)
+	case *ast.StarExpr:
+		key, root, ok := c.starKey(target, st, params)
+		if !ok {
+			return
 		}
+		fieldType := types.Type(nil)
+		if c.pass.TypesInfo != nil {
+			fieldType = c.pass.TypesInfo.TypeOf(target)
+		}
+		c.storeStorage(st, key, root, fieldType, val)
+	case *ast.IndexExpr:
+		baseKey, root, ok := c.exprLocKey(target.X, st, params)
+		if !ok {
+			return
+		}
+		key := baseKey + "[]"
+		c.registerKey(key, root)
+		c.storeStorage(st, key, root, c.pass.TypesInfo.TypeOf(target), val)
 	}
 }
 
@@ -465,28 +1410,52 @@ func (c *checker) walkDeclStmt(stmt *ast.DeclStmt, st *flowState, params map[typ
 		if !ok || vs == nil {
 			continue
 		}
-		c.walkExprList(vs.Values, st, params)
 		if len(vs.Values) == 0 {
 			for _, name := range vs.Names {
-				c.assignTarget(name, statusBounded, st, params)
+				c.initVarZero(name, st)
 			}
 			continue
 		}
-		if len(vs.Names) != len(vs.Values) {
-			for _, name := range vs.Names {
-				c.assignTarget(name, statusUnknown, st, params)
+		if len(vs.Names) == len(vs.Values) {
+			for i, name := range vs.Names {
+				val, special := c.walkAssignRHS(vs.Values[i], name, st, params)
+				if !special {
+					c.assignValueToTarget(name, val, st, params)
+				}
 			}
 			continue
 		}
-		statuses := make([]status, len(vs.Values))
 		for i, value := range vs.Values {
-			statuses[i] = c.classify(value, st, params)
-		}
-		for i, name := range vs.Names {
-			c.assignTarget(name, statuses[i], st, params)
+			val := c.finishAssignRHS(value, st, params)
+			if i < len(vs.Names) {
+				c.assignValueToTarget(vs.Names[i], val, st, params)
+			}
 		}
 	}
 	return st
+}
+
+func (c *checker) initVarZero(name *ast.Ident, st *flowState) {
+	if name == nil {
+		return
+	}
+	obj := c.objectForIdent(name)
+	v, ok := obj.(*types.Var)
+	if !ok || v == nil || v.Name() == "_" {
+		return
+	}
+	delete(st.ptrs, v)
+	c.invalidateFactsKey(st, varKey(v))
+	c.resetFieldsPrefix(st, varKey(v), v)
+	if structUnderlying(v.Type()) != nil {
+		st.vars[v] = value{}
+		return
+	}
+	if _, ok := c.basicType(v.Type()); ok {
+		st.vars[v] = c.applyTypeBounds(boundedValue(0), v.Type())
+		return
+	}
+	st.vars[v] = value{}
 }
 
 func (c *checker) walkIf(stmt *ast.IfStmt, st *flowState, params map[types.Object]bool) flowResult {
@@ -530,7 +1499,7 @@ func (c *checker) walkIf(stmt *ast.IfStmt, st *flowState, params map[types.Objec
 
 func (c *checker) condStates(cond ast.Expr, st *flowState, params map[types.Object]bool) (*flowState, *flowState) {
 	cond = unwrapParens(cond)
-	if cond == nil {
+	if cond == nil || st == nil {
 		return st.clone(), st.clone()
 	}
 	switch typed := cond.(type) {
@@ -564,27 +1533,305 @@ func (c *checker) compareFacts(bin *ast.BinaryExpr, st *flowState, params map[ty
 	}
 	left := unwrapParens(bin.X)
 	right := unwrapParens(bin.Y)
+	lv := c.classify(left, st, params)
+	rv := c.classify(right, st, params)
 	op := bin.Op
+
+	leftRef := c.isRefinable(left)
+	rightRef := c.isRefinable(right)
+	leftBound := hasEndpoint(lv)
+	rightBound := hasEndpoint(rv)
+
 	var subject ast.Expr
-	if c.isTrackable(left) && c.classify(right, st, params) == statusBounded {
-		subject = left
-	} else if c.isTrackable(right) && c.classify(left, st, params) == statusBounded {
-		subject = right
+	var bound value
+	if leftRef && (rightBound || !rightRef) {
+		subject, bound = left, rv
+	} else if rightRef && (leftBound || !leftRef) {
+		subject, bound = right, lv
 		op = flipCmp(op)
 	} else {
 		return trueSt, falseSt
 	}
-	switch op {
-	case token.GTR, token.GEQ:
-		c.markBounded(subject, falseSt)
-	case token.LSS, token.LEQ:
-		c.markBounded(subject, trueSt)
-	case token.EQL:
-		c.markBounded(subject, trueSt)
-	case token.NEQ:
-		c.markBounded(subject, falseSt)
+	if !hasEndpoint(bound) {
+		return trueSt, falseSt
 	}
+
+	if signedExpr, targetOK := c.unsignedGuardSubject(subject); targetOK {
+		c.applyUnsignedGuard(signedExpr, op, bound, trueSt, true, params)
+		c.applyUnsignedGuard(signedExpr, op, bound, falseSt, false, params)
+		base := c.classify(subject, st, params)
+		c.applySubjectRefinement(trueSt, subject, refineValue(base, op, bound, true), st, params)
+		c.applySubjectRefinement(falseSt, subject, refineValue(base, op, bound, false), st, params)
+		return trueSt, falseSt
+	}
+
+	base := c.classify(subject, st, params)
+	c.applySubjectRefinement(trueSt, subject, refineValue(base, op, bound, true), st, params)
+	c.applySubjectRefinement(falseSt, subject, refineValue(base, op, bound, false), st, params)
 	return trueSt, falseSt
+}
+
+func hasEndpoint(v value) bool {
+	return v.lo != negInf || v.hi != posInf
+}
+
+func (c *checker) isRefinable(expr ast.Expr) bool {
+	expr = unwrapParens(expr)
+	switch typed := expr.(type) {
+	case *ast.Ident:
+		_, ok := c.objectForIdent(typed).(*types.Var)
+		return ok
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
+		return true
+	case *ast.BinaryExpr:
+		_, _, ok := c.exprFactKey(expr, nil, nil)
+		return ok
+	case *ast.CallExpr:
+		return c.pass != nil && c.pass.TypesInfo != nil && c.pass.TypesInfo.Types[unwrapParens(typed.Fun)].IsType() && len(typed.Args) == 1
+	case *ast.UnaryExpr:
+		return typed.Op != token.AND
+	}
+	return false
+}
+
+func (c *checker) unsignedGuardSubject(expr ast.Expr) (ast.Expr, bool) {
+	call, ok := unwrapParens(expr).(*ast.CallExpr)
+	if !ok || call == nil || len(call.Args) != 1 || call.Ellipsis.IsValid() || c.pass == nil || c.pass.TypesInfo == nil {
+		return nil, false
+	}
+	fun := unwrapParens(call.Fun)
+	if tv, ok := c.pass.TypesInfo.Types[fun]; !ok || !tv.IsType() {
+		return nil, false
+	}
+	targetBasic, ok := c.basicType(c.pass.TypesInfo.TypeOf(call))
+	if !ok || targetBasic.Info()&types.IsUnsigned == 0 {
+		return nil, false
+	}
+	arg := call.Args[0]
+	srcBasic, ok := c.basicType(c.pass.TypesInfo.TypeOf(arg))
+	if !ok || srcBasic.Info()&types.IsInteger == 0 || srcBasic.Info()&types.IsUnsigned != 0 {
+		return nil, false
+	}
+	if !sameWidthSignedUnsigned(srcBasic.Kind(), targetBasic.Kind()) {
+		return nil, false
+	}
+	return arg, true
+}
+
+func sameWidthSignedUnsigned(signed, unsigned types.BasicKind) bool {
+	switch signed {
+	case types.Int:
+		return unsigned == types.Uint
+	case types.Int8:
+		return unsigned == types.Uint8
+	case types.Int16:
+		return unsigned == types.Uint16
+	case types.Int32:
+		return unsigned == types.Uint32
+	case types.Int64:
+		return unsigned == types.Uint64
+	}
+	return false
+}
+
+func (c *checker) applyUnsignedGuard(signedExpr ast.Expr, op token.Token, bound value, st *flowState, truth bool, params map[types.Object]bool) {
+	if st == nil || bound.hi == posInf || bound.hi < 0 {
+		return
+	}
+	var upper int64
+	switch op {
+	case token.GTR:
+		if truth {
+			return
+		}
+		upper = bound.hi
+	case token.GEQ:
+		if truth {
+			return
+		}
+		upper = safeSubOne(bound.hi)
+	case token.LSS:
+		if !truth {
+			return
+		}
+		upper = safeSubOne(bound.hi)
+	case token.LEQ:
+		if !truth {
+			return
+		}
+		upper = bound.hi
+	default:
+		return
+	}
+	base := c.classify(signedExpr, st, params)
+	refined := base
+	refined.lo = maxEndpoint(refined.lo, 0)
+	refined.hi = minEndpoint(refined.hi, upper)
+	if refined.lo > refined.hi {
+		return
+	}
+	c.applySubjectRefinement(st, signedExpr, refined, st, params)
+}
+
+func (c *checker) applySubjectRefinement(st *flowState, subject ast.Expr, refined value, baseState *flowState, params map[types.Object]bool) {
+	if st == nil || subject == nil {
+		return
+	}
+	subject = unwrapParens(subject)
+	if key, root, t, ok := c.storageSubject(subject, st, params); ok {
+		c.setStorageNoInvalidate(st, key, root, t, refined)
+		return
+	}
+	base := baseState
+	if base == nil {
+		base = st
+	}
+	classifySt := base
+	if v, ok := c.classifyForRefinement(subject, base, params); ok {
+		refined = refineFromClassified(refined, v)
+	}
+	if key, deps, ok := c.exprFactKey(subject, classifySt, params); ok {
+		st.facts[key] = refined
+		c.factDeps[key] = deps
+	}
+}
+
+func (c *checker) classifyForRefinement(subject ast.Expr, st *flowState, params map[types.Object]bool) (value, bool) {
+	return c.classify(subject, st, params), true
+}
+
+func refineFromClassified(refined, original value) value {
+	// Keep refinement within the original provenance/taint, but allow refined bounds.
+	refined.tainted = refined.tainted || original.tainted
+	return refined
+}
+
+func (c *checker) storageSubject(subject ast.Expr, st *flowState, params map[types.Object]bool) (string, types.Object, types.Type, bool) {
+	switch e := subject.(type) {
+	case *ast.Ident:
+		obj := c.objectForIdent(e)
+		v, ok := obj.(*types.Var)
+		if !ok || v == nil {
+			return "", nil, nil, false
+		}
+		c.registerKey(varKey(v), v)
+		return varKey(v), v, v.Type(), true
+	case *ast.SelectorExpr:
+		key, root, ok := c.selectorKey(e, st, params)
+		if !ok {
+			return "", nil, nil, false
+		}
+		var t types.Type
+		if c.pass != nil && c.pass.TypesInfo != nil {
+			t = c.pass.TypesInfo.TypeOf(e)
+		}
+		return key, root, t, true
+	case *ast.StarExpr:
+		key, root, ok := c.starKey(e, st, params)
+		if !ok {
+			return "", nil, nil, false
+		}
+		var t types.Type
+		if c.pass != nil && c.pass.TypesInfo != nil {
+			t = c.pass.TypesInfo.TypeOf(e)
+		}
+		return key, root, t, true
+	case *ast.IndexExpr:
+		baseKey, root, ok := c.exprLocKey(e.X, st, params)
+		if !ok {
+			return "", nil, nil, false
+		}
+		key := baseKey + "[]"
+		c.registerKey(key, root)
+		var t types.Type
+		if c.pass != nil && c.pass.TypesInfo != nil {
+			t = c.pass.TypesInfo.TypeOf(e)
+		}
+		return key, root, t, true
+	}
+	return "", nil, nil, false
+}
+
+func refineValue(v value, op token.Token, bound value, truth bool) value {
+	switch op {
+	case token.GTR:
+		if truth {
+			if bound.lo != negInf {
+				v.lo = maxEndpoint(v.lo, safeAddOne(bound.lo))
+			}
+		} else if bound.hi != posInf {
+			v.hi = minEndpoint(v.hi, bound.hi)
+		}
+	case token.GEQ:
+		if truth {
+			if bound.lo != negInf {
+				v.lo = maxEndpoint(v.lo, bound.lo)
+			}
+		} else if bound.hi != posInf {
+			v.hi = minEndpoint(v.hi, safeSubOne(bound.hi))
+		}
+	case token.LSS:
+		if truth {
+			if bound.hi != posInf {
+				v.hi = minEndpoint(v.hi, safeSubOne(bound.hi))
+			}
+		} else if bound.lo != negInf {
+			v.lo = maxEndpoint(v.lo, bound.lo)
+		}
+	case token.LEQ:
+		if truth {
+			if bound.hi != posInf {
+				v.hi = minEndpoint(v.hi, bound.hi)
+			}
+		} else if bound.lo != negInf {
+			v.lo = maxEndpoint(v.lo, safeAddOne(bound.lo))
+		}
+	case token.EQL:
+		if truth {
+			if bound.lo != negInf {
+				v.lo = maxEndpoint(v.lo, bound.lo)
+			}
+			if bound.hi != posInf {
+				v.hi = minEndpoint(v.hi, bound.hi)
+			}
+		}
+	case token.NEQ:
+		if !truth {
+			if bound.lo != negInf {
+				v.lo = maxEndpoint(v.lo, bound.lo)
+			}
+			if bound.hi != posInf {
+				v.hi = minEndpoint(v.hi, bound.hi)
+			}
+		}
+	}
+	return v
+}
+
+func safeAddOne(x int64) int64 {
+	if x == posInf {
+		return posInf
+	}
+	if x == negInf {
+		return negInf
+	}
+	if x == posInf-1 {
+		return posInf
+	}
+	return x + 1
+}
+
+func safeSubOne(x int64) int64 {
+	if x == negInf {
+		return negInf
+	}
+	if x == posInf {
+		return posInf
+	}
+	if x == negInf+1 {
+		return negInf
+	}
+	return x - 1
 }
 
 func flipCmp(op token.Token) token.Token {
@@ -602,38 +1849,6 @@ func flipCmp(op token.Token) token.Token {
 	}
 }
 
-func (c *checker) isTrackable(expr ast.Expr) bool {
-	expr = unwrapParens(expr)
-	switch typed := expr.(type) {
-	case *ast.Ident:
-		_, ok := c.objectForIdent(typed).(*types.Var)
-		return ok
-	case *ast.SelectorExpr:
-		_, _, ok := c.selectorKey(typed)
-		return ok
-	}
-	return false
-}
-
-func (c *checker) markBounded(expr ast.Expr, st *flowState) {
-	if st == nil || expr == nil {
-		return
-	}
-	expr = unwrapParens(expr)
-	switch typed := expr.(type) {
-	case *ast.Ident:
-		if obj := c.objectForIdent(typed); obj != nil {
-			if v, ok := obj.(*types.Var); ok && v != nil && v.Name() != "_" {
-				st.vars[v] = statusBounded
-			}
-		}
-	case *ast.SelectorExpr:
-		if key, _, ok := c.selectorKey(typed); ok {
-			st.fields[key] = statusBounded
-		}
-	}
-}
-
 func (c *checker) walkFor(stmt *ast.ForStmt, st *flowState, params map[types.Object]bool) flowResult {
 	if stmt == nil {
 		return flowResult{state: st}
@@ -645,21 +1860,33 @@ func (c *checker) walkFor(stmt *ast.ForStmt, st *flowState, params map[types.Obj
 		}
 		st = res.state
 	}
-	c.walkExpr(stmt.Cond, st, params)
-	trueSt, falseSt := c.condStates(stmt.Cond, st, params)
-	if stmt.Cond == nil {
-		trueSt, falseSt = st.clone(), nil
+	header := st.clone()
+	var breaks *flowState
+	var lastFalse *flowState
+	for iter := 0; iter < maxLoopIterations; iter++ {
+		condSt := header.clone()
+		c.walkExpr(stmt.Cond, condSt, params)
+		trueSt, falseSt := c.condStates(stmt.Cond, condSt, params)
+		if stmt.Cond == nil {
+			trueSt = header.clone()
+			falseSt = nil
+		}
+		bodyRes := c.walkLoopBody(stmt.Body, stmt.Post, trueSt, params)
+		breaks = c.joinOptional(breaks, bodyRes.breaks, params)
+		newHeader := header.clone()
+		if bodyRes.state != nil {
+			newHeader = c.joinStates(header, bodyRes.state, params)
+		}
+		lastFalse = falseSt
+		if statesEqual(newHeader, header) {
+			break
+		}
+		header = newHeader
 	}
-	first := c.walkLoopBody(stmt.Body, stmt.Post, trueSt, params)
-	start := trueSt
-	if first.state != nil {
-		start = c.joinStates(trueSt, first.state, params)
-	}
-	second := c.walkLoopBody(stmt.Body, stmt.Post, start, params)
-	breaks := c.joinOptional(first.breaks, second.breaks, params)
-	after := c.joinOptional(falseSt, breaks, params)
+	after := lastFalse
+	after = c.joinOptional(after, breaks, params)
 	if after == nil {
-		after = st.clone()
+		after = header.clone()
 	}
 	return flowResult{state: after}
 }
@@ -684,24 +1911,31 @@ func (c *checker) walkRange(stmt *ast.RangeStmt, st *flowState, params map[types
 		return flowResult{state: st}
 	}
 	c.walkExpr(stmt.X, st, params)
-	keyStatus := statusBounded
-	if isIntegerType(c.pass.TypesInfo.TypeOf(stmt.X)) &&
-		c.classify(stmt.X, st, params) == statusUnbounded {
-		keyStatus = statusUnbounded
+	keyVal, valVal := c.rangeValues(stmt.X, st, params)
+	var backAccum *flowState
+	var breaks *flowState
+	for iter := 0; iter < maxLoopIterations; iter++ {
+		iterSt := st.clone()
+		if backAccum != nil {
+			iterSt = c.joinStates(iterSt, backAccum, params)
+		}
+		c.assignValueToTarget(stmt.Key, keyVal, iterSt, params)
+		c.assignValueToTarget(stmt.Value, valVal, iterSt, params)
+		res := c.walkRangeBody(stmt.Body, iterSt, params)
+		breaks = c.joinOptional(breaks, res.breaks, params)
+		newAccum := res.state
+		if backAccum != nil {
+			newAccum = c.joinStates(backAccum, res.state, params)
+		}
+		if statesEqual(newAccum, backAccum) {
+			backAccum = newAccum
+			break
+		}
+		backAccum = newAccum
 	}
-	iterSt := st.clone()
-	c.assignRangeVar(stmt.Key, keyStatus, iterSt)
-	c.assignRangeVar(stmt.Value, statusUnknown, iterSt)
-	first := c.walkRangeBody(stmt.Body, iterSt, params)
-	start := iterSt
-	if first.state != nil {
-		start = c.joinStates(iterSt, first.state, params)
-	}
-	second := c.walkRangeBody(stmt.Body, start, params)
-	breaks := c.joinOptional(first.breaks, second.breaks, params)
-	back := c.joinOptional(first.state, second.state, params)
-	after := c.joinStates(st, breaks, params)
-	after = c.joinOptional(after, back, params)
+	after := st.clone()
+	after = c.joinOptional(after, breaks, params)
+	after = c.joinOptional(after, backAccum, params)
 	return flowResult{state: after}
 }
 
@@ -709,18 +1943,59 @@ func (c *checker) walkRangeBody(body *ast.BlockStmt, start *flowState, params ma
 	if body == nil {
 		return flowResult{state: start}
 	}
-	res := c.walkBlock(body.List, start.clone(), params)
-	back := c.joinOptional(res.state, res.conts, params)
-	return flowResult{state: back, breaks: res.breaks}
+	spin := c.walkBlock(body.List, start.clone(), params)
+	back := c.joinOptional(spin.state, spin.conts, params)
+	return flowResult{state: back, breaks: spin.breaks}
 }
 
-func (c *checker) assignRangeVar(expr ast.Expr, value status, st *flowState) {
-	if expr == nil {
-		return
+func (c *checker) rangeValues(x ast.Expr, st *flowState, params map[types.Object]bool) (value, value) {
+	xVal := c.classify(x, st, params)
+	keyVal := value{}
+	valVal := value{}
+	t := types.Type(nil)
+	if c.pass != nil && c.pass.TypesInfo != nil {
+		t = c.pass.TypesInfo.TypeOf(x)
 	}
-	if id, ok := unwrapParens(expr).(*ast.Ident); ok && id.Name != "_" {
-		c.assignTarget(id, value, st, nil)
+	if t != nil {
+		if basic, ok := types.Unalias(t).Underlying().(*types.Basic); ok && basic.Info()&types.IsInteger != 0 {
+			keyVal = xVal
+			return keyVal, valVal
+		}
+		if _, ok := types.Unalias(t).Underlying().(*types.Map); ok {
+			keyVal = xVal
+			if xVal.tainted {
+				valVal = unboundedValue(true)
+			}
+			return keyVal, valVal
+		}
 	}
+	if xVal.tainted {
+		valVal = unboundedValue(true)
+	}
+	return keyVal, valVal
+}
+
+func (c *checker) caseListStates(exprs []ast.Expr, st *flowState, params map[types.Object]bool) (*flowState, *flowState) {
+	remaining := st.clone()
+	var trueState *flowState
+	for _, expr := range exprs {
+		c.walkExpr(expr, remaining, params)
+		t, f := c.condStates(expr, remaining, params)
+		trueState = c.joinOptional(trueState, t, params)
+		remaining = f
+	}
+	if trueState == nil {
+		trueState = st.clone()
+	}
+	return trueState, remaining
+}
+
+func endedWithFallthrough(stmts []ast.Stmt) bool {
+	if len(stmts) == 0 {
+		return false
+	}
+	branch, ok := stmts[len(stmts)-1].(*ast.BranchStmt)
+	return ok && branch != nil && branch.Tok == token.FALLTHROUGH
 }
 
 func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[types.Object]bool) flowResult {
@@ -736,29 +2011,55 @@ func (c *checker) walkSwitch(stmt *ast.SwitchStmt, st *flowState, params map[typ
 	}
 	c.walkExpr(stmt.Tag, st, params)
 	base := st.clone()
-	after := base.clone()
-	hasDefault := false
+	tagless := stmt.Tag == nil
+	remaining := base.clone()
+	var after *flowState
 	var conts *flowState
+	var pendingFall *flowState
+	hasDefault := false
 	if stmt.Body != nil {
 		for _, item := range stmt.Body.List {
 			clause, ok := item.(*ast.CaseClause)
 			if !ok || clause == nil {
 				continue
 			}
+			var bodyEntry *flowState
 			if clause.List == nil {
 				hasDefault = true
+				if tagless {
+					bodyEntry = remaining.clone()
+				} else {
+					bodyEntry = base.clone()
+				}
+			} else if tagless {
+				trueState, falseState := c.caseListStates(clause.List, remaining, params)
+				bodyEntry = trueState
+				remaining = falseState
+			} else {
+				for _, expr := range clause.List {
+					c.walkExpr(expr, base, params)
+				}
+				bodyEntry = base.clone()
 			}
-			c.walkExprList(clause.List, base, params)
-			res := c.walkBlock(clause.Body, base.clone(), params)
-			after = c.joinOptional(after, res.breaks, params)
+			if pendingFall != nil {
+				bodyEntry = c.joinStates(bodyEntry, pendingFall, params)
+				pendingFall = nil
+			}
+			res := c.walkBlock(clause.Body, bodyEntry, params)
+			if endedWithFallthrough(clause.Body) {
+				pendingFall = res.state
+				conts = c.joinOptional(conts, res.conts, params)
+				continue
+			}
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
+			after = c.joinOptional(after, res.breaks, params)
 			conts = c.joinOptional(conts, res.conts, params)
 		}
 	}
 	if !hasDefault {
-		after = c.joinOptional(after, base, params)
+		after = c.joinOptional(after, remaining, params)
 	}
 	if after == nil {
 		after = base.clone()
@@ -777,23 +2078,32 @@ func (c *checker) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState, params
 		}
 		st = res.state
 	}
-	c.walkStmt(stmt.Assign, st, params)
+	if stmt.Assign != nil {
+		c.walkStmt(stmt.Assign, st, params)
+	}
 	base := st.clone()
-	after := base.clone()
+	var after *flowState
 	var conts *flowState
+	hasDefault := false
 	if stmt.Body != nil {
 		for _, item := range stmt.Body.List {
 			clause, ok := item.(*ast.CaseClause)
 			if !ok || clause == nil {
 				continue
 			}
+			if clause.List == nil {
+				hasDefault = true
+			}
 			res := c.walkBlock(clause.Body, base.clone(), params)
-			after = c.joinOptional(after, res.breaks, params)
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
+			after = c.joinOptional(after, res.breaks, params)
 			conts = c.joinOptional(conts, res.conts, params)
 		}
+	}
+	if !hasDefault {
+		after = c.joinOptional(after, base, params)
 	}
 	if after == nil {
 		after = base.clone()
@@ -806,7 +2116,7 @@ func (c *checker) walkSelect(stmt *ast.SelectStmt, st *flowState, params map[typ
 		return flowResult{state: st}
 	}
 	base := st.clone()
-	after := base.clone()
+	var after *flowState
 	var conts *flowState
 	if stmt.Body != nil {
 		for _, item := range stmt.Body.List {
@@ -814,37 +2124,116 @@ func (c *checker) walkSelect(stmt *ast.SelectStmt, st *flowState, params map[typ
 			if !ok || clause == nil {
 				continue
 			}
+			arm := base.clone()
 			if clause.Comm != nil {
-				c.walkStmt(clause.Comm, base, params)
+				c.walkStmt(clause.Comm, arm, params)
 			}
-			res := c.walkBlock(clause.Body, base.clone(), params)
-			after = c.joinOptional(after, res.breaks, params)
+			res := c.walkBlock(clause.Body, arm, params)
 			if !res.exits {
 				after = c.joinOptional(after, res.state, params)
 			}
+			after = c.joinOptional(after, res.breaks, params)
 			conts = c.joinOptional(conts, res.conts, params)
 		}
+	}
+	if after == nil {
+		after = base.clone()
 	}
 	return flowResult{state: after, conts: conts}
 }
 
 func (c *checker) walkExpr(expr ast.Expr, st *flowState, params map[types.Object]bool) {
-	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
+	if expr == nil || st == nil || c.pass == nil || c.pass.TypesInfo == nil {
 		return
 	}
-	ast.Inspect(expr, func(node ast.Node) bool {
-		if node == nil {
-			return false
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		c.walkExpr(e.X, st, params)
+	case *ast.Ident, *ast.BasicLit:
+		return
+	case *ast.FuncLit:
+		c.analyzeClosure(e, st, params, nil, false)
+	case *ast.SelectorExpr:
+		c.walkExpr(e.X, st, params)
+	case *ast.StarExpr:
+		c.walkExpr(e.X, st, params)
+	case *ast.UnaryExpr:
+		c.walkExpr(e.X, st, params)
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND:
+			c.walkExpr(e.X, st, params)
+			trueSt, _ := c.condStates(e.X, st, params)
+			c.walkExpr(e.Y, trueSt, params)
+		case token.LOR:
+			c.walkExpr(e.X, st, params)
+			_, falseSt := c.condStates(e.X, st, params)
+			c.walkExpr(e.Y, falseSt, params)
+		default:
+			c.walkExpr(e.X, st, params)
+			c.walkExpr(e.Y, st, params)
 		}
-		switch typed := node.(type) {
-		case *ast.FuncLit:
-			c.analyzeFuncLit(typed, st, params)
-			return false
-		case *ast.CallExpr:
-			c.checkMake(typed, st, params)
+	case *ast.CallExpr:
+		c.walkCallExpr(e, st, params)
+	case *ast.IndexExpr:
+		c.walkExpr(e.X, st, params)
+		c.walkExpr(e.Index, st, params)
+	case *ast.IndexListExpr:
+		c.walkExpr(e.X, st, params)
+		for _, idx := range e.Indices {
+			c.walkExpr(idx, st, params)
 		}
-		return true
-	})
+	case *ast.SliceExpr:
+		c.walkExpr(e.X, st, params)
+		c.walkExpr(e.Low, st, params)
+		c.walkExpr(e.High, st, params)
+		c.walkExpr(e.Max, st, params)
+	case *ast.TypeAssertExpr:
+		c.walkExpr(e.X, st, params)
+	case *ast.CompositeLit:
+		c.walkCompositeElements(e, st, params)
+	case *ast.KeyValueExpr:
+		if e != nil {
+			if _, ok := e.Key.(*ast.Ident); !ok {
+				c.walkExpr(e.Key, st, params)
+			}
+			c.walkExpr(e.Value, st, params)
+		}
+	}
+}
+
+func (c *checker) walkCallExpr(call *ast.CallExpr, st *flowState, params map[types.Object]bool) {
+	if call == nil || st == nil {
+		return
+	}
+	fun := unwrapParens(call.Fun)
+	var lit *ast.FuncLit
+	var closureObj *types.Var
+	if l, ok := fun.(*ast.FuncLit); ok {
+		lit = l
+	} else if id, ok := fun.(*ast.Ident); ok {
+		if obj := c.objectForIdent(id); obj != nil {
+			if info, ok := c.closures[obj]; ok && info != nil && info.lit != nil {
+				lit = info.lit
+				closureObj, _ = obj.(*types.Var)
+			}
+		}
+	}
+	if lit != nil {
+		args := make([]value, 0, len(call.Args))
+		for _, arg := range call.Args {
+			c.walkExpr(arg, st, params)
+			args = append(args, c.classify(arg, st, params))
+		}
+		_ = closureObj
+		c.analyzeClosure(lit, st, params, args, true)
+		return
+	}
+	c.walkExpr(call.Fun, st, params)
+	for _, arg := range call.Args {
+		c.walkExpr(arg, st, params)
+	}
+	c.checkMake(call, st, params)
 }
 
 func (c *checker) checkMake(call *ast.CallExpr, st *flowState, params map[types.Object]bool) {
@@ -863,23 +2252,36 @@ func (c *checker) checkMake(call *ast.CallExpr, st *flowState, params map[types.
 		return
 	}
 	resultType := c.pass.TypesInfo.TypeOf(call)
-	if resultType == nil {
-		return
-	}
-	if _, ok := types.Unalias(resultType).Underlying().(*types.Slice); !ok {
+	if resultType == nil || !c.isSliceAllocationType(resultType) {
 		return
 	}
 	var parts []string
-	if c.classify(call.Args[1], st, params) == statusUnbounded {
+	if c.classify(call.Args[1], st, params).unsafe() {
 		parts = append(parts, "length "+types.ExprString(call.Args[1]))
 	}
-	if len(call.Args) == 3 && c.classify(call.Args[2], st, params) == statusUnbounded {
+	if len(call.Args) == 3 && c.classify(call.Args[2], st, params).unsafe() {
 		parts = append(parts, "capacity "+types.ExprString(call.Args[2]))
 	}
 	if len(parts) == 0 {
 		return
 	}
 	c.report(call, strings.Join(parts, " and "))
+}
+
+func (c *checker) isSliceAllocationType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if _, ok := types.Unalias(t).Underlying().(*types.Slice); ok {
+		return true
+	}
+	if tp, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return c.typeParamHasUnderlying(tp, func(u types.Type) bool {
+			_, ok := u.(*types.Slice)
+			return ok
+		})
+	}
+	return false
 }
 
 func (c *checker) report(call *ast.CallExpr, detail string) {
@@ -895,329 +2297,910 @@ func (c *checker) report(call *ast.CallExpr, detail string) {
 	)
 }
 
-func (c *checker) classify(expr ast.Expr, st *flowState, params map[types.Object]bool) status {
-	if expr == nil || c == nil || c.pass == nil || c.pass.TypesInfo == nil {
-		return statusUnknown
+func (c *checker) classify(expr ast.Expr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return value{}
 	}
 	expr = unwrapParens(expr)
-	if c.isConstant(expr) {
-		return statusBounded
+	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
+		return constantValue(tv.Value)
+	}
+	if key, _, ok := c.exprFactKey(expr, st, params); ok && st != nil {
+		if fact, exists := st.facts[key]; exists {
+			return fact
+		}
 	}
 	switch typed := expr.(type) {
 	case *ast.Ident:
 		return c.classifyIdent(typed, st, params)
 	case *ast.SelectorExpr:
 		return c.classifySelector(typed, st, params)
-	case *ast.UnaryExpr:
-		if typed.Op == token.AND {
-			return statusUnknown
-		}
-		return c.classify(typed.X, st, params)
+	case *ast.IndexExpr:
+		return c.classifyIndex(typed, st, params)
 	case *ast.StarExpr:
-		return c.classify(typed.X, st, params)
+		return c.classifyStar(typed, st, params)
+	case *ast.UnaryExpr:
+		return c.classifyUnary(typed, st, params)
 	case *ast.BinaryExpr:
 		return c.classifyBinary(typed, st, params)
 	case *ast.CallExpr:
 		return c.classifyCall(typed, st, params)
+	case *ast.TypeAssertExpr:
+		return c.classifyTypeAssert(typed, st, params)
+	case *ast.CompositeLit:
+		return c.classifyComposite(typed, st, params)
 	}
-	return statusUnknown
+	return value{}
 }
 
-func (c *checker) isConstant(expr ast.Expr) bool {
-	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
-		return false
+func constantValue(v constant.Value) value {
+	if v == nil {
+		return value{}
 	}
-	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
-		return true
-	}
-	if id, ok := expr.(*ast.Ident); ok {
-		if _, ok := c.objectForIdent(id).(*types.Const); ok {
-			return true
+	if v.Kind() == constant.Int {
+		if n, ok := constant.Int64Val(v); ok {
+			return boundedValue(n)
 		}
+		if constant.Sign(v) < 0 {
+			return value{lo: negInf, hi: negInf + 1}
+		}
+		return value{lo: posInf - 1, hi: posInf}
 	}
-	return false
+	return value{}
 }
 
-func (c *checker) classifyIdent(id *ast.Ident, st *flowState, params map[types.Object]bool) status {
+func (c *checker) classifyIdent(id *ast.Ident, st *flowState, params map[types.Object]bool) value {
 	if id == nil {
-		return statusUnknown
+		return value{}
 	}
 	obj := c.objectForIdent(id)
 	if obj == nil {
-		return statusUnknown
+		return value{}
 	}
-	if _, ok := obj.(*types.Const); ok {
-		return statusBounded
+	if con, ok := obj.(*types.Const); ok && con != nil {
+		return constantValue(con.Val())
 	}
-	if _, ok := obj.(*types.Var); !ok {
-		return statusUnknown
+	v, ok := obj.(*types.Var)
+	if !ok || v == nil {
+		return value{}
 	}
-	return statusForVar(st, obj, params)
+	base := value{}
+	if st != nil {
+		if stored, ok := st.vars[v]; ok {
+			base = stored
+		} else if params[v] {
+			base = c.paramInitialValue(v.Type())
+		}
+	} else if params[v] {
+		base = c.paramInitialValue(v.Type())
+	}
+	return c.applyTypeBounds(base, v.Type())
 }
 
-func (c *checker) classifySelector(sel *ast.SelectorExpr, st *flowState, params map[types.Object]bool) status {
-	key, root, ok := c.selectorKey(sel)
-	if !ok {
-		return statusUnknown
+func (c *checker) classifySelector(sel *ast.SelectorExpr, st *flowState, params map[types.Object]bool) value {
+	if sel == nil {
+		return value{}
 	}
-	if st != nil {
-		if s, exists := st.fields[key]; exists {
-			return s
+	if lit, ok := unwrapParens(sel.X).(*ast.CompositeLit); ok {
+		if expr, found := c.compositeFieldExpr(lit, sel); found {
+			return c.applyTypeBounds(c.classify(expr, st, params), c.typeOf(sel))
+		}
+		return c.applyTypeBounds(value{}, c.typeOf(sel))
+	}
+	key, root, ok := c.selectorKey(sel, st, params)
+	if !ok {
+		return value{}
+	}
+	val := c.lookupStorage(st, key, root, c.typeOf(sel), params)
+	return c.applyTypeBounds(val, c.typeOf(sel))
+}
+
+func (c *checker) compositeFieldExpr(lit *ast.CompositeLit, sel *ast.SelectorExpr) (ast.Expr, bool) {
+	if lit == nil || sel == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return nil, false
+	}
+	fieldName := ""
+	if selection := c.pass.TypesInfo.Selections[sel]; selection != nil {
+		if obj, ok := selection.Obj().(*types.Var); ok {
+			fieldName = obj.Name()
 		}
 	}
-	return c.defaultFieldStatus(root, st, params)
+	if fieldName == "" {
+		fieldName = sel.Sel.Name
+	}
+	unkeyedIdx := 0
+	for _, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok && kv != nil {
+			if id, ok := kv.Key.(*ast.Ident); ok && id.Name == fieldName {
+				return kv.Value, true
+			}
+			continue
+		}
+		unkeyedIdx++
+	}
+	if st := structUnderlying(compositeType(c.pass, lit)); st != nil {
+		for i := 0; i < st.NumFields(); i++ {
+			if st.Field(i).Name() != fieldName {
+				continue
+			}
+			idx := 0
+			for _, elt := range lit.Elts {
+				if _, ok := elt.(*ast.KeyValueExpr); ok {
+					break
+				}
+				if idx == i {
+					if expr, ok := elt.(ast.Expr); ok {
+						return expr, true
+					}
+				}
+				idx++
+			}
+			return nil, false
+		}
+	}
+	_ = unkeyedIdx
+	return nil, false
 }
 
-func (c *checker) classifyBinary(bin *ast.BinaryExpr, st *flowState, params map[types.Object]bool) status {
+func (c *checker) classifyIndex(expr *ast.IndexExpr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil {
+		return value{}
+	}
+	baseKey, root, ok := c.exprLocKey(expr.X, st, params)
+	if !ok {
+		return value{}
+	}
+	key := baseKey + "[]"
+	c.registerKey(key, root)
+	val := c.lookupStorage(st, key, root, c.typeOf(expr), params)
+	return c.applyTypeBounds(val, c.typeOf(expr))
+}
+
+func (c *checker) classifyStar(expr *ast.StarExpr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil {
+		return value{}
+	}
+	key, root, ok := c.starKey(expr, st, params)
+	if !ok {
+		return c.applyTypeBounds(value{}, c.typeOf(expr))
+	}
+	val := c.lookupStorage(st, key, root, c.typeOf(expr), params)
+	return c.applyTypeBounds(val, c.typeOf(expr))
+}
+
+func (c *checker) classifyUnary(expr *ast.UnaryExpr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil {
+		return value{}
+	}
+	switch expr.Op {
+	case token.ADD:
+		return c.classify(expr.X, st, params)
+	case token.SUB:
+		return c.applyTypeBounds(negateValue(c.classify(expr.X, st, params)), c.typeOf(expr))
+	case token.XOR:
+		return c.applyTypeBounds(bitNotValue(c.classify(expr.X, st, params)), c.typeOf(expr))
+	case token.ARROW:
+		x := c.classify(expr.X, st, params)
+		if x.tainted {
+			return c.applyTypeBounds(unboundedValue(true), c.typeOf(expr))
+		}
+		return c.applyTypeBounds(value{}, c.typeOf(expr))
+	}
+	return value{}
+}
+
+func negateValue(v value) value {
+	nv := value{tainted: v.tainted}
+	switch {
+	case v.hi == posInf:
+		nv.lo = negInf
+	case v.hi == negInf:
+		nv.lo = posInf
+	default:
+		nv.lo = clampBig(new(big.Int).Neg(big.NewInt(v.hi)))
+	}
+	switch {
+	case v.lo == negInf:
+		nv.hi = posInf
+	case v.lo == posInf:
+		nv.hi = negInf
+	default:
+		nv.hi = clampBig(new(big.Int).Neg(big.NewInt(v.lo)))
+	}
+	return nv
+}
+
+func bitNotValue(v value) value {
+	n := value{tainted: v.tainted}
+	switch {
+	case v.hi == posInf:
+		n.lo = negInf
+	default:
+		n.lo = clampBig(new(big.Int).Neg(new(big.Int).Add(big.NewInt(v.hi), big.NewInt(1))))
+	}
+	switch {
+	case v.lo == negInf:
+		n.hi = posInf
+	default:
+		n.hi = clampBig(new(big.Int).Neg(new(big.Int).Add(big.NewInt(v.lo), big.NewInt(1))))
+	}
+	return n
+}
+
+func (c *checker) classifyBinary(bin *ast.BinaryExpr, st *flowState, params map[types.Object]bool) value {
 	if bin == nil {
-		return statusUnknown
+		return value{}
 	}
 	switch bin.Op {
 	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ, token.LAND, token.LOR:
-		return statusUnknown
+		return value{}
 	}
 	l := c.classify(bin.X, st, params)
 	r := c.classify(bin.Y, st, params)
+	var out value
 	switch bin.Op {
-	case token.ADD, token.SUB, token.MUL, token.QUO, token.OR, token.XOR, token.AND_NOT:
-		if bin.Op == token.MUL && (c.isZeroConst(bin.X) || c.isZeroConst(bin.Y)) {
-			return statusBounded
-		}
-		return combineArith(l, r)
+	case token.ADD:
+		out = addValues(l, r)
+	case token.SUB:
+		out = subValues(l, r)
+	case token.MUL:
+		out = mulValues(l, r)
+	case token.QUO:
+		out = divValues(l, r)
 	case token.REM:
-		if l == statusBounded || r == statusBounded {
-			return statusBounded
-		}
-		if l == statusUnbounded || r == statusUnbounded {
-			return statusUnbounded
-		}
-		return statusUnknown
+		out = remValues(l, r)
 	case token.AND:
-		if c.isNonNegativeConst(bin.X) || c.isNonNegativeConst(bin.Y) {
-			return statusBounded
-		}
-		return combineArith(l, r)
+		out = andValues(l, r)
+	case token.OR:
+		out = orValues(l, r)
+	case token.XOR:
+		out = xorValues(l, r)
+	case token.AND_NOT:
+		out = andNotValues(l, r)
 	case token.SHL:
-		if c.isZeroConst(bin.Y) {
-			return l
-		}
-		return combineArith(l, r)
+		out = shlValues(l, r)
 	case token.SHR:
-		if l == statusBounded {
-			return statusBounded
+		out = shrValues(l, r)
+	default:
+		out = unboundedValue(l.tainted || r.tainted)
+	}
+	return c.applyTypeBounds(out, c.typeOf(bin))
+}
+
+func combineArithValues(a, b value) value {
+	return addValues(a, b)
+}
+
+func clampBig(x *big.Int) int64 {
+	if x == nil {
+		return 0
+	}
+	if x.IsInt64() {
+		return x.Int64()
+	}
+	if x.Sign() < 0 {
+		return negInf
+	}
+	return posInf
+}
+
+func endpointSign(x int64) int {
+	switch {
+	case x > 0:
+		return 1
+	case x < 0:
+		return -1
+	default:
+		return 0
+	}
+}
+
+func addEndpoint(a, b int64) int64 {
+	if a == posInf || b == posInf {
+		if a == negInf || b == negInf {
+			return 0
 		}
-		if l == statusUnbounded && r == statusBounded {
-			return statusUnbounded
+		return posInf
+	}
+	if a == negInf || b == negInf {
+		return negInf
+	}
+	return clampBig(new(big.Int).Add(big.NewInt(a), big.NewInt(b)))
+}
+
+func addValues(a, b value) value {
+	return value{
+		tainted: a.tainted || b.tainted,
+		lo:      addEndpoint(a.lo, b.lo),
+		hi:      addEndpoint(a.hi, b.hi),
+	}
+}
+
+func subEndpoint(a, b int64) int64 {
+	return addEndpoint(a, negEndpoint(b))
+}
+
+func negEndpoint(x int64) int64 {
+	if x == posInf {
+		return negInf
+	}
+	if x == negInf {
+		return posInf
+	}
+	if x == 0 {
+		return 0
+	}
+	return -x
+}
+
+func subValues(a, b value) value {
+	nb := negateValue(b)
+	nb.tainted = b.tainted
+	return addValues(a, nb)
+}
+
+func isExactZero(v value) bool {
+	return v.lo == 0 && v.hi == 0
+}
+
+func mulEndpoint(a, b int64) int64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	if a == posInf || a == negInf || b == posInf || b == negInf {
+		sa := endpointSign(a)
+		if a == posInf {
+			sa = 1
+		} else if a == negInf {
+			sa = -1
 		}
-		return statusUnknown
+		sb := endpointSign(b)
+		if b == posInf {
+			sb = 1
+		} else if b == negInf {
+			sb = -1
+		}
+		if sa*sb >= 0 {
+			return posInf
+		}
+		return negInf
 	}
-	return statusUnknown
+	return clampBig(new(big.Int).Mul(big.NewInt(a), big.NewInt(b)))
 }
 
-func combineArith(a, b status) status {
-	if a == statusUnbounded || b == statusUnbounded {
-		return statusUnbounded
+func mulValues(a, b value) value {
+	if isExactZero(a) || isExactZero(b) {
+		return value{tainted: a.tainted || b.tainted, lo: 0, hi: 0}
 	}
-	if a == statusBounded && b == statusBounded {
-		return statusBounded
-	}
-	return statusUnknown
+	p1 := mulEndpoint(a.lo, b.lo)
+	p2 := mulEndpoint(a.lo, b.hi)
+	p3 := mulEndpoint(a.hi, b.lo)
+	p4 := mulEndpoint(a.hi, b.hi)
+	lo := minEndpoint(minEndpoint(p1, p2), minEndpoint(p3, p4))
+	hi := maxEndpoint(maxEndpoint(p1, p2), maxEndpoint(p3, p4))
+	return value{tainted: a.tainted || b.tainted, lo: lo, hi: hi}
 }
 
-func (c *checker) constSign(expr ast.Expr) (int, bool) {
-	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
-		return 0, false
+func divValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if isExactZero(b) {
+		return unboundedValue(taint)
 	}
-	tv, ok := c.pass.TypesInfo.Types[unwrapParens(expr)]
-	if !ok || tv.Value == nil {
-		return 0, false
+	if a.hi == posInf || a.lo == negInf || b.hi == posInf {
+		return unboundedValue(taint)
 	}
-	return constant.Sign(constant.ToInt(tv.Value)), true
+	if b.lo <= 0 && b.hi >= 0 {
+		maxAbs := maxEndpoint(absEndpoint(a.lo), absEndpoint(a.hi))
+		if maxAbs == posInf {
+			return unboundedValue(taint)
+		}
+		return value{tainted: taint, lo: -maxAbs, hi: maxAbs}
+	}
+	corners := []int64{a.lo, a.hi}
+	qs := []int64{a.lo, a.hi}
+	var lo, hi int64
+	first := true
+	for _, x := range corners {
+		for _, y := range qs {
+			if y == 0 {
+				continue
+			}
+			var q int64
+			if x != negInf && x != posInf && y != negInf && y != posInf {
+				q = clampBig(new(big.Int).Quo(big.NewInt(x), big.NewInt(y)))
+			} else {
+				return unboundedValue(taint)
+			}
+			if first {
+				lo, hi = q, q
+				first = false
+			} else {
+				lo = minEndpoint(lo, q)
+				hi = maxEndpoint(hi, q)
+			}
+		}
+	}
+	if first {
+		return unboundedValue(taint)
+	}
+	return value{tainted: taint, lo: lo, hi: hi}
 }
 
-func (c *checker) isZeroConst(expr ast.Expr) bool {
-	sign, ok := c.constSign(expr)
-	return ok && sign == 0
+func remValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if b.lo != negInf && b.hi != posInf {
+		maxAbs := maxEndpoint(absEndpoint(b.lo), absEndpoint(b.hi))
+		if maxAbs != posInf {
+			m := maxAbs - 1
+			if m < 0 {
+				m = 0
+			}
+			return value{tainted: taint, lo: -m, hi: m}
+		}
+	}
+	if a.lo != negInf && a.hi != posInf {
+		maxAbs := maxEndpoint(absEndpoint(a.lo), absEndpoint(a.hi))
+		if maxAbs != posInf {
+			return value{tainted: taint, lo: -maxAbs, hi: maxAbs}
+		}
+	}
+	return unboundedValue(taint)
 }
 
-func (c *checker) isNonNegativeConst(expr ast.Expr) bool {
-	sign, ok := c.constSign(expr)
-	return ok && sign >= 0
+func absEndpoint(x int64) int64 {
+	if x == negInf || x == posInf {
+		return posInf
+	}
+	if x < 0 {
+		return -x
+	}
+	return x
 }
 
-func (c *checker) classifyCall(call *ast.CallExpr, st *flowState, params map[types.Object]bool) status {
-	if call == nil || call.Fun == nil || call.Ellipsis.IsValid() {
-		return statusUnknown
+func andValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if a.lo >= 0 && a.hi != posInf {
+		return value{tainted: taint, lo: 0, hi: minEndpoint(a.hi, positiveMaskBound(b))}
+	}
+	if b.lo >= 0 && b.hi != posInf {
+		return value{tainted: taint, lo: 0, hi: minEndpoint(b.hi, positiveMaskBound(a))}
+	}
+	return unboundedValue(taint)
+}
+
+func positiveMaskBound(v value) int64 {
+	if v.lo >= 0 && v.hi != posInf {
+		return v.hi
+	}
+	return posInf
+}
+
+func andNotValues(a, b value) value {
+	return andValues(a, b)
+}
+
+func orValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if a.lo >= 0 && b.lo >= 0 && a.hi != posInf && b.hi != posInf {
+		maxHi := maxEndpoint(a.hi, b.hi)
+		return value{tainted: taint, lo: 0, hi: bitMaskUpper(maxHi)}
+	}
+	return unboundedValue(taint)
+}
+
+func xorValues(a, b value) value {
+	return orValues(a, b)
+}
+
+func bitMaskUpper(maxHi int64) int64 {
+	if maxHi <= 0 {
+		return 0
+	}
+	n := bits.Len64(uint64(maxHi))
+	if n >= 63 {
+		return posInf
+	}
+	return (int64(1) << uint(n)) - 1
+}
+
+func shlValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if isExactZero(a) {
+		return boundedValue(0)
+	}
+	if b.hi == posInf {
+		return unboundedValue(taint)
+	}
+	k := b.hi
+	if k < 0 {
+		k = 0
+	}
+	if k >= 62 {
+		return unboundedValue(taint)
+	}
+	shift := uint(k)
+	scale := big.NewInt(1)
+	scale.Lsh(scale, shift)
+	if a.lo == negInf || a.lo == posInf || a.hi == negInf || a.hi == posInf {
+		return unboundedValue(taint)
+	}
+	lo := clampBig(new(big.Int).Mul(big.NewInt(a.lo), scale))
+	hi := clampBig(new(big.Int).Mul(big.NewInt(a.hi), scale))
+	return value{tainted: taint, lo: lo, hi: hi}
+}
+
+func shrValues(a, b value) value {
+	taint := a.tainted || b.tainted
+	if a.hi == posInf {
+		return value{tainted: taint, lo: negInf, hi: posInf}
+	}
+	return value{tainted: taint, lo: a.lo, hi: a.hi}
+}
+
+func (c *checker) classifyCall(call *ast.CallExpr, st *flowState, params map[types.Object]bool) value {
+	if call == nil || call.Fun == nil || call.Ellipsis.IsValid() || c.pass == nil || c.pass.TypesInfo == nil {
+		return value{}
 	}
 	fun := unwrapParens(call.Fun)
-	if id, ok := fun.(*ast.Ident); ok && id != nil && c.pass != nil && c.pass.TypesInfo != nil {
+	if id, ok := fun.(*ast.Ident); ok && id != nil {
 		if obj := c.pass.TypesInfo.Uses[id]; obj != nil {
 			if builtin, ok := obj.(*types.Builtin); ok && builtin != nil {
 				switch builtin.Name() {
 				case "len", "cap":
-					return statusBounded
+					return value{lo: 0, hi: maxSafeAllocation}
 				case "min":
 					return c.classifyMin(call.Args, st, params)
 				case "max":
 					return c.classifyMax(call.Args, st, params)
 				default:
-					return statusUnknown
+					return value{}
 				}
 			}
 		}
 	}
-	if c.pass != nil && c.pass.TypesInfo != nil {
-		if tv, ok := c.pass.TypesInfo.Types[fun]; ok && tv.IsType() {
-			return c.classifyConversion(call, st, params)
-		}
+	if tv, ok := c.pass.TypesInfo.Types[fun]; ok && tv.IsType() {
+		return c.classifyConversion(call, st, params)
 	}
-	return statusUnknown
+	return value{}
 }
 
-func (c *checker) classifyConversion(call *ast.CallExpr, st *flowState, params map[types.Object]bool) status {
-	if len(call.Args) != 1 {
-		return statusUnknown
+func (c *checker) classifyConversion(call *ast.CallExpr, st *flowState, params map[types.Object]bool) value {
+	if call == nil || len(call.Args) != 1 {
+		return value{}
 	}
-	target := c.pass.TypesInfo.TypeOf(call)
-	if !isIntegerType(target) {
-		return statusUnknown
+	srcVal := c.classify(call.Args[0], st, params)
+	target := c.typeOf(call)
+	if target == nil {
+		return value{}
 	}
-	if b, ok := types.Unalias(target).Underlying().(*types.Basic); ok {
-		switch b.Kind() {
-		case types.Int8, types.Uint8, types.Int16, types.Uint16:
-			return statusBounded
+	if tp, ok := types.Unalias(target).(*types.TypeParam); ok {
+		if okInt, narrow, lo, hi := c.integerTypeParamBounds(tp); okInt {
+			if narrow {
+				return value{tainted: srcVal.tainted, lo: lo, hi: hi}
+			}
+			return c.applyTypeBounds(srcVal, target)
 		}
+		return value{}
 	}
-	return c.classify(call.Args[0], st, params)
+	basic, ok := c.basicType(target)
+	if !ok || basic.Info()&types.IsInteger == 0 {
+		if _, ok := c.basicType(target); ok {
+			return c.applyTypeBounds(srcVal, target)
+		}
+		return srcVal
+	}
+	out := srcVal
+	if basic.Info()&types.IsUnsigned != 0 && (srcVal.lo == negInf || srcVal.lo < 0) {
+		out.lo = 0
+		out.hi = posInf
+	}
+	return c.applyTypeBounds(out, target)
 }
 
-func (c *checker) classifyMin(args []ast.Expr, st *flowState, params map[types.Object]bool) status {
+func (c *checker) classifyMin(args []ast.Expr, st *flowState, params map[types.Object]bool) value {
 	if len(args) == 0 {
-		return statusUnknown
+		return value{}
 	}
-	anyBounded := false
-	anyUnbounded := false
-	for _, arg := range args {
-		s := c.classify(arg, st, params)
-		if s == statusBounded {
-			anyBounded = true
-		}
-		if s == statusUnbounded {
-			anyUnbounded = true
-		}
+	vals := make([]value, len(args))
+	for i, arg := range args {
+		vals[i] = c.classify(arg, st, params)
 	}
-	if anyBounded {
-		return statusBounded
+	out := vals[0]
+	for _, v := range vals[1:] {
+		out.tainted = out.tainted || v.tainted
+		out.lo = minEndpoint(out.lo, v.lo)
+		out.hi = minEndpoint(out.hi, v.hi)
 	}
-	if anyUnbounded {
-		return statusUnbounded
-	}
-	return statusUnknown
+	return out
 }
 
-func (c *checker) classifyMax(args []ast.Expr, st *flowState, params map[types.Object]bool) status {
+func (c *checker) classifyMax(args []ast.Expr, st *flowState, params map[types.Object]bool) value {
 	if len(args) == 0 {
-		return statusUnknown
+		return value{}
 	}
-	allBounded := true
-	anyUnbounded := false
-	for _, arg := range args {
-		s := c.classify(arg, st, params)
-		if s != statusBounded {
-			allBounded = false
-		}
-		if s == statusUnbounded {
-			anyUnbounded = true
-		}
+	vals := make([]value, len(args))
+	for i, arg := range args {
+		vals[i] = c.classify(arg, st, params)
 	}
-	if allBounded {
-		return statusBounded
+	out := vals[0]
+	for _, v := range vals[1:] {
+		out.tainted = out.tainted || v.tainted
+		out.lo = maxEndpoint(out.lo, v.lo)
+		out.hi = maxEndpoint(out.hi, v.hi)
 	}
-	if anyUnbounded {
-		return statusUnbounded
-	}
-	return statusUnknown
+	return out
 }
 
-func isIntegerType(t types.Type) bool {
-	if t == nil {
-		return false
+func (c *checker) classifyTypeAssert(expr *ast.TypeAssertExpr, st *flowState, params map[types.Object]bool) value {
+	if expr == nil {
+		return value{}
 	}
-	if b, ok := types.Unalias(t).Underlying().(*types.Basic); ok {
-		return b.Info()&types.IsInteger != 0
+	x := c.classify(expr.X, st, params)
+	out := unboundedValue(x.tainted)
+	if expr.Type != nil {
+		if t := c.typeOf(expr); t != nil {
+			out = c.applyTypeBounds(out, t)
+		}
 	}
-	return false
+	return out
 }
 
-func (c *checker) objectForIdent(id *ast.Ident) types.Object {
-	if id == nil || c.pass == nil || c.pass.TypesInfo == nil {
+func (c *checker) classifyComposite(lit *ast.CompositeLit, st *flowState, params map[types.Object]bool) value {
+	if lit == nil {
+		return value{}
+	}
+	tainted := false
+	for _, elt := range lit.Elts {
+		var expr ast.Expr
+		if kv, ok := elt.(*ast.KeyValueExpr); ok && kv != nil {
+			expr = kv.Value
+		} else if e, ok := elt.(ast.Expr); ok {
+			expr = e
+		}
+		if expr != nil && c.classify(expr, st, params).tainted {
+			tainted = true
+		}
+	}
+	return unboundedValue(tainted)
+}
+
+func (c *checker) typeOf(expr ast.Expr) types.Type {
+	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
 		return nil
 	}
-	if obj := c.pass.TypesInfo.Uses[id]; obj != nil {
-		return obj
-	}
-	return c.pass.TypesInfo.Defs[id]
+	return c.pass.TypesInfo.TypeOf(expr)
 }
 
-func (c *checker) fieldObject(sel *ast.SelectorExpr) *types.Var {
-	if sel == nil || sel.Sel == nil || c.pass == nil || c.pass.TypesInfo == nil {
-		return nil
+func (c *checker) exprFactKey(expr ast.Expr, st *flowState, params map[types.Object]bool) (string, map[string]bool, bool) {
+	if expr == nil || c.pass == nil || c.pass.TypesInfo == nil {
+		return "", nil, false
 	}
-	if obj, ok := c.pass.TypesInfo.Uses[sel.Sel].(*types.Var); ok && obj != nil {
-		return obj
-	}
-	if selection := c.pass.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.FieldVal {
-		if obj, ok := selection.Obj().(*types.Var); ok {
-			return obj
-		}
-	}
-	return nil
-}
-
-func (c *checker) selectorKey(expr ast.Expr) (string, types.Object, bool) {
 	expr = unwrapParens(expr)
-	var fields []*types.Var
-	cur := expr
-	for {
-		cur = unwrapParens(cur)
-		if star, ok := cur.(*ast.StarExpr); ok {
-			cur = unwrapParens(star.X)
-			continue
-		}
-		sel, ok := cur.(*ast.SelectorExpr)
-		if !ok {
-			break
-		}
-		field := c.fieldObject(sel)
-		if field == nil {
+	if tv, ok := c.pass.TypesInfo.Types[expr]; ok && tv.Value != nil {
+		return "const:" + tv.Value.ExactString(), map[string]bool{}, true
+	}
+	switch e := expr.(type) {
+	case *ast.Ident:
+		obj := c.objectForIdent(e)
+		if _, ok := obj.(*types.Var); !ok {
 			return "", nil, false
 		}
-		fields = append(fields, field)
-		cur = unwrapParens(sel.X)
-	}
-	for {
-		star, ok := cur.(*ast.StarExpr)
+		key := varKey(obj)
+		return "e:" + key, map[string]bool{key: true}, true
+	case *ast.SelectorExpr:
+		key, _, ok := c.selectorKey(e, st, params)
 		if !ok {
+			return "", nil, false
+		}
+		return "e:" + key, map[string]bool{key: true}, true
+	case *ast.IndexExpr:
+		baseKey, _, ok := c.exprLocKey(e.X, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		key := baseKey + "[]"
+		return "e:" + key, map[string]bool{key: true}, true
+	case *ast.StarExpr:
+		key, _, ok := c.starKey(e, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		return "e:" + key, map[string]bool{key: true}, true
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ, token.LAND, token.LOR:
+			return "", nil, false
+		}
+		lk, ld, ok := c.exprFactKey(e.X, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		rk, rd, ok := c.exprFactKey(e.Y, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		key := "e:(" + lk + e.Op.String() + rk + ")"
+		deps := mergeDeps(ld, rd)
+		c.factDeps[key] = deps
+		return key, deps, true
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			return "", nil, false
+		}
+		xk, xd, ok := c.exprFactKey(e.X, st, params)
+		if !ok {
+			return "", nil, false
+		}
+		key := "e:(" + e.Op.String() + xk + ")"
+		c.factDeps[key] = xd
+		return key, xd, true
+	case *ast.CallExpr:
+		if len(e.Args) != 1 || e.Ellipsis.IsValid() {
+			return "", nil, false
+		}
+		fun := unwrapParens(e.Fun)
+		tv, ok := c.pass.TypesInfo.Types[fun]
+		if !ok || !tv.IsType() {
+			return "", nil, false
+		}
+		ak, ad, ok := c.exprFactKey(e.Args[0], st, params)
+		if !ok {
+			return "", nil, false
+		}
+		key := "e:conv(" + types.TypeString(c.typeOf(e), nil) + "):" + ak
+		c.factDeps[key] = ad
+		return key, ad, true
+	}
+	return "", nil, false
+}
+
+func mergeDeps(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
+func (c *checker) typeParamHasUnderlying(tp *types.TypeParam, pred func(types.Type) bool) bool {
+	terms, ok := c.constraintTerms(tp)
+	if !ok || len(terms) == 0 {
+		return false
+	}
+	for _, term := range terms {
+		u := types.Unalias(term).Underlying()
+		if !pred(u) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) integerTypeParamBounds(tp *types.TypeParam) (bool, bool, int64, int64) {
+	terms, ok := c.constraintTerms(tp)
+	if !ok || len(terms) == 0 {
+		return false, false, 0, 0
+	}
+	allInt := true
+	narrow := true
+	lo, hi := posInf, negInf
+	for _, term := range terms {
+		b, ok := types.Unalias(term).Underlying().(*types.Basic)
+		if !ok || b.Info()&types.IsInteger == 0 {
+			allInt = false
 			break
 		}
-		cur = unwrapParens(star.X)
+		tlo, thi, finite := basicBounds(b.Kind())
+		switch b.Kind() {
+		case types.Int8, types.Uint8, types.Int16, types.Uint16:
+		default:
+			narrow = false
+		}
+		if !finite {
+			if b.Kind() == types.Uint || b.Kind() == types.Uintptr || b.Kind() == types.Uint64 {
+				lo = minEndpoint(lo, 0)
+			} else {
+				lo = negInf
+			}
+			hi = posInf
+			continue
+		}
+		lo = minEndpoint(lo, tlo)
+		hi = maxEndpoint(hi, thi)
 	}
-	ident, ok := cur.(*ast.Ident)
-	if !ok || ident == nil || len(fields) == 0 {
-		return "", nil, false
+	if !allInt {
+		return false, false, 0, 0
 	}
-	root, ok := c.objectForIdent(ident).(*types.Var)
-	if !ok || root == nil {
-		return "", nil, false
+	if !narrow {
+		lo, hi = negInf, posInf
 	}
-	key := fmt.Sprintf("v:%p", root)
-	for i := len(fields) - 1; i >= 0; i-- {
-		key += fmt.Sprintf(".%p", fields[i])
+	return true, narrow, lo, hi
+}
+
+func basicBounds(kind types.BasicKind) (int64, int64, bool) {
+	switch kind {
+	case types.Int8:
+		return -128, 127, true
+	case types.Uint8:
+		return 0, 255, true
+	case types.Int16:
+		return -32768, 32767, true
+	case types.Uint16:
+		return 0, 65535, true
+	case types.Int32:
+		return -2147483648, 2147483647, true
+	case types.Uint32:
+		return 0, 4294967295, true
+	default:
+		return 0, 0, false
 	}
-	if c.fieldRoots != nil {
-		c.fieldRoots[key] = root
+}
+
+func (c *checker) constraintTerms(tp *types.TypeParam) ([]types.Type, bool) {
+	if tp == nil || tp.Constraint() == nil {
+		return nil, false
 	}
-	return key, root, true
+	var terms []types.Type
+	var walk func(types.Type, int) bool
+	walk = func(t types.Type, depth int) bool {
+		if t == nil || depth > 16 {
+			return false
+		}
+		u := types.Unalias(t)
+		if named, ok := u.(*types.Named); ok {
+			u = types.Unalias(named.Underlying())
+		}
+		switch x := u.(type) {
+		case *types.Union:
+			if x.Len() == 0 {
+				return false
+			}
+			for i := 0; i < x.Len(); i++ {
+				term := x.Term(i)
+				if term == nil || !walk(term.Type(), depth+1) {
+					return false
+				}
+			}
+			return true
+		case *types.Interface:
+			x.Complete()
+			if x.NumEmbeddeds() == 0 {
+				return false
+			}
+			for i := 0; i < x.NumEmbeddeds(); i++ {
+				et := x.EmbeddedType(i)
+				eu := types.Unalias(et)
+				if named, ok := eu.(*types.Named); ok {
+					eu = types.Unalias(named.Underlying())
+				}
+				switch et.(type) {
+				case *types.Union:
+					if !walk(et, depth+1) {
+						return false
+					}
+				default:
+					if _, ok := eu.(*types.Interface); ok {
+						if !walk(eu, depth+1) {
+							return false
+						}
+					} else {
+						terms = append(terms, et)
+					}
+				}
+			}
+			return len(terms) > 0
+		default:
+			terms = append(terms, x)
+			return true
+		}
+	}
+	if !walk(tp.Constraint(), 0) || len(terms) == 0 {
+		return nil, false
+	}
+	return terms, true
 }
 
 func unwrapParens(expr ast.Expr) ast.Expr {

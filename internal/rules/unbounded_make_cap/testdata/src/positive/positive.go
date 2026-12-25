@@ -22,6 +22,10 @@ func namedIntParam(n MyInt) {
 	_ = make([]byte, n) // want `unbounded length n`
 }
 
+func int32Param(n int32) {
+	_ = make([]byte, n) // want `unbounded length n`
+}
+
 func fieldSelector(req Request) {
 	_ = make([]byte, req.Limit) // want `unbounded length req.Limit`
 }

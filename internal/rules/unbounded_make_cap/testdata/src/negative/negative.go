@@ -2,6 +2,7 @@ package negative
 
 type Request struct {
 	Limit   int
+	Narrow  uint8
 	Options Options
 }
 
@@ -179,4 +180,13 @@ func localConstants(cond bool) {
 func bothBounded(req Request) {
 	n := min(req.Limit, 1024)
 	_ = make([]byte, n, n)
+}
+
+func narrowIntegerParams(n uint8, m int16) {
+	_ = make([]byte, n)
+	_ = make([]byte, m)
+}
+
+func narrowIntegerField(req Request) {
+	_ = make([]byte, req.Narrow)
 }
