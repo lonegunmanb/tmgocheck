@@ -1,0 +1,3 @@
+package positive
+
+func doWork() {}

@@ -36,6 +36,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `test_build_windows_exe` | 标记测试中通过 `exec.Command` 或 `exec.CommandContext` 执行 `go build -o` 时，输出路径可静态确定且缺少 Windows `.exe` 后缀，同时该调用无法通过外层分支条件、不可变局部别名或包级常量、终止测试的调用证明在 Windows 上不可达，且文件没有生效的非 Windows 构建约束（包括自定义构建标签）的代码 | 稳定 |
+| `test_no_unconditional_line1_skip` | 标记首个实质语句（跳过开头的 `t.Parallel()` 与 `t.Helper()` 调用后）无条件调用 `t.Skip`、`t.Skipf` 或 `t.SkipNow` 的 `Test*` 函数和 `t.Run` 子测试闭包；允许环境条件跳过以及准备后带 `PENDING_IMPL` 的跳过 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
 | `unbounded_make_cap` | 标记 `make([]T, len[, cap])` 调用中长度或容量来自未做上界限制的函数参数或参数字段，可能触发不受控内存分配 | 稳定 |

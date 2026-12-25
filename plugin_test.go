@@ -243,6 +243,23 @@ func TestPluginExposesTestBuildWindowsExe(t *testing.T) {
 	t.Fatal("plugin did not expose test_build_windows_exe analyzer")
 }
 
+func TestPluginExposesTestNoUnconditionalLine1Skip(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "test_no_unconditional_line1_skip" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose test_no_unconditional_line1_skip analyzer")
+}
+
 func TestPluginExposesShallowCloneAlias(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

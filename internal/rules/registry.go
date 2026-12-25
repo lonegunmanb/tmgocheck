@@ -15,6 +15,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_unconditional_line1_skip"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
@@ -55,6 +56,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		test_build_windows_exe.Analyzer,
+		test_no_unconditional_line1_skip.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,

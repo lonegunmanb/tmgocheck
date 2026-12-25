@@ -1,22 +1,20 @@
 ## Implementation
 
-- Implemented the `test_build_windows_exe` analyzer under `internal/rules/test_build_windows_exe/` with dedicated helpers for reachability, build headers, and output classification.
-  - Detects `os/exec` `Command`/`CommandContext` calls in `*_test.go` files (including aliased imports) that run `go build` with `-o`/`--o` and a statically known output missing `.exe`.
-  - Evaluates call-specific Windows reachability instead of a function-wide GOOS scan: enclosing branches, switch cases, preceding terminating statements, immutable local boolean/string aliases, package-level constants derived from `runtime.GOOS` (resolved to initializers before go/types host folding), `runtime.GOOS` comparisons, and testing terminators (`Skip`, `Fatal`, `FailNow`, etc.).
-  - Treats switch defaults conservatively: a default clause is suppressed only when a non-default case is proven to match on Windows, unknown cases remain reachable, and fallthrough paths to default are honored.
-  - Matches Go build-header semantics using the active `//go:build` expression when present, otherwise only validly separated legacy `+build` constraints, reading source through `analysis.Pass.ReadFile` for overlays.
-  - Evaluates constraints with known target tags and conservative unknown/custom tags, and propagates tags enabled via `GOFLAGS=-tags=...`, so cross-platform tests loaded with custom tags remain Windows-buildable while constraints such as `integration && !windows` or `linux` still exclude.
-  - Enumerates supported Windows architectures (`386`, `amd64`, `arm64`) and requires one target satisfying both filename filters and effective build constraints.
-  - Resolves immutable single-definition local output initializers, normalizes `filepath.Join` components (including `.`/`..`), handles inline `-o=` concatenations, `os.DevNull`, and uses the effective final `-buildmode` for non-executable suppression.
-  - Skips generated files (`ast.IsGenerated`), non-test files, and files not buildable on Windows.
-- Added analysistest fixtures for positive/negative/generated/non-test behavior plus dedicated regression packages: `goos`, `buildheader`, `archmatch`, `buildmode`, `outputlocals`, `goosconst`, and `switchdefault`; added build-header/custom-tag/architecture unit tests and direct analyzer regression tests for custom build tags (with Windows `go list` verification), switch default reachability, and package-constant GOOS handling under both `GOOS=linux` and `GOOS=windows`.
-- Registered the rule in `internal/rules/registry.go` (CLI and plugin), with `testportability` configured with `DisableGoBuildCheck: true` in the default suite so exactly one suffix diagnostic is emitted while its `os.MkdirTemp` check remains active. Added default-registry duplicate-diagnostic regression coverage in `internal/rules/registry_test.go`.
-- Updated `README.md` and `README.zh-CN.md` rule descriptions for call-specific Windows reachability, package constants, custom build tags, and the default registration split.
+- Added the `test_no_unconditional_line1_skip` analyzer under `internal/rules/test_no_unconditional_line1_skip/`.
+  - Inspects top-level `Test*` functions with the standard `func TestXxx(*testing.T)` signature and direct `t.Run(...)` subtest closure bodies in physical `*_test.go` files, skipping generated files via `ast.IsGenerated` and using `PositionFor(..., false)` so `//line` directives cannot bypass filename filtering.
+  - Skips leading zero-argument `t.Parallel()` and `t.Helper()` calls (and empty statements), reporting only when the first substantive statement is a direct unconditional `t.Skip`, `t.Skipf`, or `t.SkipNow` call on the test or subtest receiver.
+  - Verifies methods through `go/types` selections belong to the `testing` package, so custom types with `Run`/`Skip` methods are ignored; also verifies the `t.Run` signature `func(string, func(*testing.T)) bool` and closure parameter type.
+  - Leaves environment-gated skips (`if testing.Short()`, `runtime.GOOS`, `os.Getenv`, switch/else), post-setup `PENDING_IMPL` skips, skips after work/goroutine/defer, non-test functions, benchmarks, fuzz tests, `TestMain`, generated files, and non-test files untouched.
+- Added comprehensive `analysistest` fixtures:
+  - `positive`: `Skip`/`Skipf`/`SkipNow`, renamed receiver, comments before skip, leading `Parallel`/`Helper`, parenthesized callee, and `t.Run` closures covering renamed receivers, leading setup calls, table-driven loops, nested subtests, and closures inside helpers.
+  - `negative`: environment-gated skips, post-setup `PENDING_IMPL` skips, skips after work, goroutine/defer/switch/else skips, gated subtests, parallel/helper-only tests, `TestMain`, helpers, benchmarks, fuzz tests, and custom runner/skip receiver types.
+  - `generated`, `lined` (`//line` directive), and `nontest` fixture packages.
+  - Unit test confirming `Analyzer.Run` does not panic with missing or incomplete type information.
+- Registered `test_no_unconditional_line1_skip` in `internal/rules/registry.go` in sorted order (shared by the CLI multichecker and golangci-lint plugin), added plugin exposure coverage in `plugin_test.go`, and documented the rule in both `README.md` and `README.zh-CN.md` inventories.
 
 ## Verification
 
 - `CGO_ENABLED=0 go vet ./...` — passed.
-- `go test -race -count=1 ./...` — passed.
-- `golangci-lint run --new-from-rev HEAD^ ./...` — 0 issues.
-- QC Round 1 blocker repro scripts passed: `r1_goos_guard.sh`, `r1_tag_header.sh`, `r1_tag_arch.sh`, `r1_output_locals.sh`, `r1_buildmode_override.sh`, `r1_duplicate.sh` (plus optional `r1_join_cleaning.sh`).
-- QC Round 2 blocker repro scripts passed: `r2_custom_build_tag.sh`, `r2_switch_default.sh`, `r2_goos_const_alias.sh`.
+- `go test -race -count=1 ./...` — passed, including all packages and `internal/rules/test_no_unconditional_line1_skip`.
+- `CGO_ENABLED=0 go test -count=1 ./internal/rules/test_no_unconditional_line1_skip/...` — passed.
+- Applied `gofmt` to all new and modified Go files.
