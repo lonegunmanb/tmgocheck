@@ -40,7 +40,7 @@ jobs:
 
       - name: Check formatting
         run: |
-          files="$(find . -name '*.go' -not -path './vendor/*')"
+          files="$(find . -name '*.go' -not -path './vendor/*' -not -path '*/testdata/*')"
           test -z "$(gofmt -l $files)"
 
       - name: Build
