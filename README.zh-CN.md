@@ -34,6 +34,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
 | `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
 | `no_ctx_call_under_lock` | 标记持有 `sync.Mutex`/`sync.RWMutex` 临界区时调用首个参数为 `context.Context` 的接口方法或外部函数；豁免纯 context 辅助函数、日志/遥测调用、`*_test.go` 和生成文件 | 稳定 |
+| `nondeterministic_map_first` | 标记 map 的 `range` 循环在首轮返回或跳出以选中任意条目，或在条件分支中选择由 key/value 派生的结果但缺少确定性决胜规则；允许成员判断、单元素保护、切片收集和可交换聚合 | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |

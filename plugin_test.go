@@ -175,6 +175,23 @@ func TestPluginExposesMapRangeHash(t *testing.T) {
 	t.Fatal("plugin did not expose maprangehash analyzer")
 }
 
+func TestPluginExposesNondeterministicMapFirst(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "nondeterministic_map_first" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose nondeterministic_map_first analyzer")
+}
+
 func TestPluginExposesTestReinvoke(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {
