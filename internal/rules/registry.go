@@ -9,6 +9,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_trailing"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/http_param_double_unescape"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
@@ -59,6 +60,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
 		http_json_decode_trailing.Analyzer,
+		http_param_double_unescape.Analyzer,
 		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
 		maprangehash.Analyzer,
