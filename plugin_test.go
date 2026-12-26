@@ -269,6 +269,23 @@ func TestPluginExposesUnboundedMakeCap(t *testing.T) {
 	t.Fatal("plugin did not expose unbounded_make_cap analyzer")
 }
 
+func TestPluginExposesUnboundedPackageMapCache(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "unbounded_package_map_cache" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose unbounded_package_map_cache analyzer")
+}
+
 func TestPluginExposesTestBuildWindowsExe(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

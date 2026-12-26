@@ -23,6 +23,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_package_map_cache"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
 )
@@ -72,6 +73,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,
+		unbounded_package_map_cache.Analyzer,
 		urlqueryerr.Analyzer,
 	}
 	if err := analysis.Validate(registered); err != nil {

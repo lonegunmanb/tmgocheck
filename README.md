@@ -47,6 +47,7 @@ update both inventories.
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp`; its legacy `go build -o` suffix check is disabled in the default registry because `test_build_windows_exe` owns that diagnostic, but remains available when the analyzer is constructed standalone | Stable |
 | `testreinvoke` | Flags references inside function bodies that invoke or pass a package-level `func TestXxx(*testing.T)` test function from the same package (direct calls, `t.Run` callbacks, or table-driven function values), advising extraction into an unexported helper instead | Stable |
 | `unbounded_make_cap` | Flags `make([]T, len[, cap])` calls whose length or capacity is derived from an unclamped function parameter or parameter struct field, which can trigger unbounded allocations | Stable |
+| `unbounded_package_map_cache` | Flags package-level map variables and package-level struct map fields that are written outside `init()` without any `delete`, `clear`, map replacement, or `weak.Pointer` key eviction path; ignores read-only/init-only tables, `*_test.go`, and generated files | Stable |
 | `urlqueryerr` | Flags `URL.Query()` calls on incoming HTTP request URLs, which silently discard malformed query parse errors instead of requiring `url.ParseQuery(...)` error handling | Stable |
 <!-- rules:end -->
 
