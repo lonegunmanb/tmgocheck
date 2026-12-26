@@ -29,9 +29,12 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
+| `http_json_decode_trailing` | 标记 `http.ResponseWriter`/`*http.Request` 处理函数中的 `json.NewDecoder(...).Decode(...)` 调用未通过后续 `io.EOF` 检查或 `dec.More()` 验证尾随 JSON；豁免流式 NDJSON 循环、已验证的解码辅助函数、`*_test.go` 和生成文件 | 稳定 |
 | `json_time_omitempty` | 标记 `json` 标签使用 `omitempty` 且未使用 `omitzero` 的非指针 `time.Time` 结构体字段；`omitempty` 不会省略零值时间戳，而是仍将其输出到 JSON 中，建议改用 `*time.Time` 或 `omitzero` | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
 | `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
+| `no_ctx_call_under_lock` | 标记持有 `sync.Mutex`/`sync.RWMutex` 临界区时调用首个参数为 `context.Context` 的接口方法或外部函数；豁免纯 context 辅助函数、日志/遥测调用、`*_test.go` 和生成文件 | 稳定 |
+| `nondeterministic_map_first` | 标记 map 的 `range` 循环在首轮返回或跳出以选中任意条目，或在条件分支中选择由 key/value 派生的结果但缺少确定性决胜规则；允许成员判断、单元素保护、切片收集和可交换聚合 | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
@@ -41,6 +44,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
 | `unbounded_make_cap` | 标记 `make([]T, len[, cap])` 调用中长度或容量来自未做上界限制的函数参数或参数字段，可能触发不受控内存分配 | 稳定 |
+| `unbounded_package_map_cache` | 标记在 `init()` 之外被写入且没有任何 `delete`、`clear`、map 替换或 `weak.Pointer` 键回收路径的包级 map 变量及包级结构体 map 字段；忽略只读/仅在 `init()` 中初始化的表、`*_test.go` 和生成文件 | 稳定 |
 | `urlqueryerr` | 标记对入站 HTTP 请求 URL 调用 `URL.Query()` 的代码，该调用会静默丢弃查询参数解析错误，应改用 `url.ParseQuery(...)` 并显式处理错误 | 稳定 |
 <!-- rules:end -->
 

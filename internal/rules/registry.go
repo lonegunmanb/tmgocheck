@@ -8,9 +8,12 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_trailing"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/no_ctx_call_under_lock"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
@@ -20,6 +23,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_package_map_cache"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/urlqueryerr"
 	"golang.org/x/tools/go/analysis"
 )
@@ -54,9 +58,12 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		defercancelctx.Analyzer,
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
+		http_json_decode_trailing.Analyzer,
 		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
 		maprangehash.Analyzer,
+		no_ctx_call_under_lock.Analyzer,
+		nondeterministic_map_first.Analyzer,
 		putvaluefield.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
@@ -66,6 +73,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,
+		unbounded_package_map_cache.Analyzer,
 		urlqueryerr.Analyzer,
 	}
 	if err := analysis.Validate(registered); err != nil {

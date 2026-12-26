@@ -567,10 +567,6 @@ func (a *flowAnalysis) addToken(info tokenInfo) tokenID {
 	return tokenID(len(a.tokens) - 1)
 }
 
-func (a *flowAnalysis) newToken(pos token.Pos, fresh, hash bool) tokenID {
-	return a.addToken(tokenInfo{pos: pos, fresh: fresh, hash: hash})
-}
-
 func (a *flowAnalysis) tokHash(t tokenID) bool {
 	return t != noToken && a.tokens[t].hash
 }
@@ -891,104 +887,6 @@ func statesEqual(x, y *state) bool {
 	return true
 }
 
-func mergeFlow(acc, f flow) flow {
-	out := flow{
-		normal: f.normal,
-		brk:    acc.brk,
-		cont:   acc.cont,
-		ret:    acc.ret,
-		fall:   acc.fall,
-	}
-	if f.brk != nil {
-		if out.brk == nil {
-			out.brk = f.brk.clone()
-		} else {
-			out.brk = mergeTwoStates(out.brk, f.brk)
-		}
-	}
-	if f.cont != nil {
-		if out.cont == nil {
-			out.cont = f.cont.clone()
-		} else {
-			out.cont = mergeTwoStates(out.cont, f.cont)
-		}
-	}
-	if f.ret != nil {
-		if out.ret == nil {
-			out.ret = f.ret.clone()
-		} else {
-			out.ret = mergeTwoStates(out.ret, f.ret)
-		}
-	}
-	if f.fall != nil {
-		if out.fall == nil {
-			out.fall = f.fall.clone()
-		} else {
-			out.fall = mergeTwoStates(out.fall, f.fall)
-		}
-	}
-	return out
-}
-
-// mergeTwoStates merges states without a token context; the caller's analysis
-// performs the actual merge via joinStates in exec methods.
-func mergeTwoStates(x, y *state) *state {
-	if x == nil {
-		return y.clone()
-	}
-	if y == nil {
-		return x.clone()
-	}
-	// Conservative merge: keep common safe facts and common env entries.
-	out := newState()
-	for k, v := range x.env {
-		if yv, ok := y.env[k]; ok && yv == v {
-			out.env[k] = v
-		} else if ok {
-			out.env[k] = 0
-		}
-	}
-	for k, v := range x.closures {
-		if yv, ok := y.closures[k]; ok && yv == v {
-			out.closures[k] = v
-		}
-	}
-	for k, v := range x.fields {
-		if yv, ok := y.fields[k]; ok && yv == v {
-			out.fields[k] = v
-		}
-	}
-	for k, v := range x.elems {
-		if yv, ok := y.elems[k]; ok && yv == v {
-			out.elems[k] = v
-		}
-	}
-	for k, v := range x.scalars {
-		if yv, ok := y.scalars[k]; ok && yv == v {
-			out.scalars[k] = v
-		}
-	}
-	for k, v := range x.versions {
-		if yv, ok := y.versions[k]; ok {
-			if yv > v {
-				out.versions[k] = yv
-			} else {
-				out.versions[k] = v
-			}
-		}
-	}
-	for k := range x.safe {
-		if y.safe[k] {
-			out.safe[k] = true
-		}
-	}
-	return out
-}
-
-func (a *flowAnalysis) joinStatesChecked(x, y *state) *state {
-	return a.joinStates(x, y)
-}
-
 func (a *flowAnalysis) mergeFlowStates(acc, f flow) flow {
 	out := flow{
 		normal: f.normal,
@@ -1113,7 +1011,7 @@ func (a *flowAnalysis) bumpVersion(st *state, obj types.Object) {
 	if obj == nil || st == nil {
 		return
 	}
-	st.versions[obj] = st.versions[obj] + 1
+	st.versions[obj]++
 	delete(st.scalars, obj)
 }
 
@@ -2354,11 +2252,12 @@ func (a *flowAnalysis) dispatchMethodCall(sel *ast.SelectorExpr, selection *type
 	}
 	if name == "Reset" {
 		eff := recvTok
-		if len(path) > 0 {
+		switch {
+		case len(path) > 0:
 			eff = a.effectiveToken(recvTok)
-		} else if recvTok != noToken && a.tokens[recvTok].delegate != noToken && !a.tokens[recvTok].delegateEmbedded {
+		case recvTok != noToken && a.tokens[recvTok].delegate != noToken && !a.tokens[recvTok].delegateEmbedded:
 			eff = a.effectiveToken(recvTok)
-		} else {
+		default:
 			rt := a.c.pass.TypesInfo.TypeOf(sel.X)
 			if rt != nil {
 				if _, isIface := rt.Underlying().(*types.Interface); isIface {
@@ -2418,11 +2317,12 @@ func (a *flowAnalysis) dispatchMethodExpr(sel *ast.SelectorExpr, selection *type
 	}
 	if name == "Reset" {
 		eff := recvTok
-		if len(path) > 0 {
+		switch {
+		case len(path) > 0:
 			eff = a.effectiveToken(recvTok)
-		} else if recvTok != noToken && a.tokens[recvTok].delegate != noToken && !a.tokens[recvTok].delegateEmbedded {
+		case recvTok != noToken && a.tokens[recvTok].delegate != noToken && !a.tokens[recvTok].delegateEmbedded:
 			eff = a.effectiveToken(recvTok)
-		} else if recvType != nil {
+		case recvType != nil:
 			if _, isIface := recvType.Underlying().(*types.Interface); isIface {
 				eff = a.effectiveToken(recvTok)
 			}

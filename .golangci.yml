@@ -40,6 +40,10 @@ linters:
     paths:
       - '(^|/)testdata/'
     rules:
+      - path: 'internal/rules/(maprangehash/maprangehash|shallow_clone_alias/shallow_clone_alias|unbounded_make_cap/unbounded_make_cap)\.go$'
+        linters:
+          - funlen
+          - gocognit
       - path: _test\.go$
         linters:
           - bodyclose

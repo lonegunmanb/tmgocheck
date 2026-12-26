@@ -872,10 +872,6 @@ type mergePair struct {
 	b *avalue
 }
 
-func mergeAvalue(a, b *avalue) *avalue {
-	return mergeAvalueMemo(a, b, nil)
-}
-
 func mergeAvalueMemo(a, b *avalue, memo map[mergePair]*avalue) *avalue {
 	var key mergePair
 	if memo != nil && a != nil && b != nil {
@@ -983,9 +979,7 @@ func mergeAvalueMemo(a, b *avalue, memo map[mergePair]*avalue) *avalue {
 		if needsDeepType(underlying.Elem()) {
 			out.pointee = mergeAvalueMemo(a.pointee, b.pointee, memo)
 		}
-		if a.origin != nil && b.origin != nil && a.origin == b.origin {
-			out.origin = a.origin
-		} else if a.origin != nil {
+		if a.origin != nil {
 			out.origin = a.origin
 		} else if b.origin != nil {
 			out.origin = b.origin
@@ -1799,21 +1793,6 @@ func (m *methodContext) applyLoopRepairs(result, body *flowState, bases []ast.Ex
 	return result
 }
 
-func mergeLive(entry, body *flowState) *flowState {
-	if body == nil {
-		return entry.clone()
-	}
-	if body.terminated {
-		if len(body.vars) == 0 {
-			return entry.clone()
-		}
-		live := body.clone()
-		live.terminated = false
-		return mergeStates(entry, live)
-	}
-	return mergeStates(entry, body)
-}
-
 func (m *methodContext) bindRangeVars(stmt *ast.RangeStmt, container *avalue, st *flowState) {
 	rangeType := m.typeOf(stmt.X)
 	underlying := underlyingType(rangeType)
@@ -1961,9 +1940,7 @@ func (m *methodContext) walkTypeSwitch(stmt *ast.TypeSwitchStmt, st *flowState) 
 		}
 		cf := base.clone()
 		if implicit, ok := m.c.pass.TypesInfo.Implicits[clause].(*types.Var); ok && implicit != nil {
-			if asserted == nil {
-				cf.vars[implicit] = zeroAvalue(implicit.Type())
-			} else if isSafeValue(asserted) {
+			if asserted == nil || isSafeValue(asserted) {
 				cf.vars[implicit] = zeroAvalue(implicit.Type())
 			} else {
 				cf.vars[implicit] = sourceValue(implicit.Type(), clause.Pos())
@@ -2315,11 +2292,12 @@ func (m *methodContext) derefValue(v *avalue, t types.Type, pos token.Pos) *aval
 		}
 	}
 	var out *avalue
-	if v.pointee != nil {
+	switch {
+	case v.pointee != nil:
 		out = v.pointee.copyValue()
-	} else if v.fresh {
+	case v.fresh:
 		out = zeroAvalue(ptr.Elem())
-	} else {
+	default:
 		out = sourceValue(ptr.Elem(), pos)
 	}
 	if t != nil {
