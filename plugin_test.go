@@ -340,3 +340,29 @@ func TestPluginExposesShallowCloneAlias(t *testing.T) {
 	}
 	t.Fatal("plugin did not expose shallow_clone_alias analyzer")
 }
+
+func TestPluginExposesNoCtxCallUnderLock(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "no_ctx_call_under_lock" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "no_ctx_call_under_lock", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose no_ctx_call_under_lock analyzer")
+	}
+}
