@@ -32,7 +32,9 @@ update both inventories.
 | `defercancelctx` | Flags deferred cleanup, abort, rollback, and release calls that reuse a cancelable `context.Context` instead of a detached `context.WithoutCancel(...)` or background context | Stable |
 | `deferunlock` | Flags functions that combine an unconditional deferred `sync.Mutex`/`sync.RWMutex` `Unlock`/`RUnlock` with an explicit unlock of the same lock, which can panic with double unlock | Stable |
 | `dtoomitempty` | Forbids the `omitempty` option in `json` struct tags on slice and map fields of API response DTOs so empty collections remain in JSON responses | Stable |
+| `grpc_server_stream_send_concurrent` | Flags `Send`/`SendMsg` calls on gRPC `ServerStream` implementations inside goroutine closures or callback function literals when no `sync.Mutex`/`sync.RWMutex` `Lock()` is held in the enclosing closure; ignores direct sequential sends, guarded sends, non-`ServerStream` receivers, `*_test.go`, and generated files | Stable |
 | `http_json_decode_trailing` | Flags `json.NewDecoder(...).Decode(...)` calls in `http.ResponseWriter`/`*http.Request` handlers that do not verify trailing JSON with a subsequent `io.EOF` check or `dec.More()`; ignores streaming NDJSON loops, verified decode helpers, `*_test.go`, and generated files | Stable |
+| `http_json_decode_unknown_fields` | Flags `json.NewDecoder(...).Decode(...)` calls on HTTP request bodies (`(*http.Request).Body` and readers derived from it) that do not call `DisallowUnknownFields()` on the same decoder first; ignores decodes from non-request readers, decodes into open-ended destinations such as an unassigned `any`, `map[string]any`, or `json.RawMessage`, `*_test.go`, and generated files; intentionally permissive legacy endpoints can opt out with `//nolint:tmgocheck` | Stable |
 | `http_param_double_unescape` | Flags `url.PathUnescape` and `url.QueryUnescape` calls on already percent-decoded HTTP/URL values (`chi.URLParam`, `(*http.Request).PathValue`, `(*url.URL).Path`, `url.Values.Get`) passed directly or via local variables/`strings.TrimSpace`; ignores raw sources (`RawPath`, `EscapedPath`, `RequestURI`), `*_test.go`, and generated files | Stable |
 | `json_time_omitempty` | Flags non-pointer `time.Time` struct fields whose `json` tag uses `omitempty` without `omitzero`; `omitempty` leaves zero timestamps in JSON output instead of omitting them, so suggests `*time.Time` or `omitzero` | Stable |
 | `layerdag` | Enforces configured ordered package layers by flagging upward imports and synchronous calls from lower layers to higher layers, with optional async/outbox exemptions | Stable |
@@ -40,6 +42,7 @@ update both inventories.
 | `no_ctx_call_under_lock` | Flags calls to interface methods or external functions whose first parameter is `context.Context` while holding a `sync.Mutex`/`sync.RWMutex` critical section; ignores pure context helpers, logging/telemetry calls, `*_test.go`, and generated files | Stable |
 | `nondeterministic_map_first` | Flags map `range` loops that return or break on the first arbitrary entry, or conditionally select a key/value-derived result without deterministic tie-breaking; allows membership predicates, single-element guards, slice accumulation, and commutative aggregates | Stable |
 | `putvaluefield` | Flags bare value fields (`bool`, integer, float, and named string enum types) on update/PUT/PATCH/policy/governance/set request DTOs so omitted JSON fields cannot silently overwrite existing state with zero values | Stable |
+| `readonly_file_mode` | Flags constant file modes lacking the owner write bit (`mode & 0o200 == 0`, such as `0o444`, `0o400`, `0o555`, `0o500`) passed to `os.WriteFile`, `os.Chmod`, `os.OpenFile`, or `(*os.File).Chmod` in cross-platform Go files; on Windows such modes set `FILE_ATTRIBUTE_READONLY` and break `os.RemoveAll`, `t.TempDir()` cleanup, and overwrites; ignores zero modes, generated files, and Unix-only build-tagged or suffixed files | Stable |
 | `shallow_clone_alias` | Flags `Clone` methods that leave slice, map, pointer, or nested reference fields aliased to the receiver, including shallow container element copies made with `slices.Clone`, `maps.Clone`, or `append([]E(nil), src...)` | Stable |
 | `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
 | `test_build_windows_exe` | Flags tests that invoke `exec.Command` or `exec.CommandContext` with `go build -o` and a statically known output path missing the Windows `.exe` suffix unless each call is proven unreachable on Windows through enclosing branch conditions, immutable local aliases or package constants, or terminating testing calls, or the file has an effective non-Windows build constraint (including custom build tags) | Stable |
@@ -52,6 +55,17 @@ update both inventories.
 | `unbounded_package_map_cache` | Flags package-level map variables and package-level struct map fields that are written outside `init()` without any `delete`, `clear`, map replacement, or `weak.Pointer` key eviction path; ignores read-only/init-only tables, `*_test.go`, and generated files | Stable |
 | `urlqueryerr` | Flags `URL.Query()` calls on incoming HTTP request URLs, which silently discard malformed query parse errors instead of requiring `url.ParseQuery(...)` error handling | Stable |
 <!-- rules:end -->
+
+## Suppressing http_json_decode_unknown_fields
+
+`http_json_decode_unknown_fields` recommends strict request decoding with
+`dec.DisallowUnknownFields()`. For intentionally permissive legacy endpoints,
+prefer migrating to strict decoding; when permissive behavior must remain,
+suppress the diagnostic explicitly on the decode call:
+
+```go
+_ = dec.Decode(&payload) //nolint:tmgocheck // intentionally permissive legacy endpoint
+```
 
 ## Configuring layerdag
 

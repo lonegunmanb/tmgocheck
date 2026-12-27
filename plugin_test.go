@@ -252,6 +252,32 @@ func TestPluginExposesHTTPJSONDecodeTrailing(t *testing.T) {
 	}
 }
 
+func TestPluginExposesHTTPJSONDecodeUnknownFields(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "http_json_decode_unknown_fields" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "http_json_decode_unknown_fields", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose http_json_decode_unknown_fields analyzer")
+	}
+}
+
 func TestPluginExposesUnboundedMakeCap(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {
@@ -427,6 +453,32 @@ func TestPluginExposesNoCtxCallUnderLock(t *testing.T) {
 	}
 }
 
+func TestPluginExposesGRPCServerStreamSendConcurrent(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "grpc_server_stream_send_concurrent" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "grpc_server_stream_send_concurrent", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose grpc_server_stream_send_concurrent analyzer")
+	}
+}
+
 func TestPluginExposesHTTPParamDoubleUnescape(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {
@@ -476,5 +528,31 @@ func TestPluginExposesTestTempdirUnclosedResource(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("plugin did not expose test_tempdir_unclosed_resource analyzer")
+	}
+}
+
+func TestPluginExposesReadonlyFileMode(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "readonly_file_mode" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "readonly_file_mode", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose readonly_file_mode analyzer")
 	}
 }

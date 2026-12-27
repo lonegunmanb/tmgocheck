@@ -8,7 +8,9 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/grpc_server_stream_send_concurrent"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_trailing"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_unknown_fields"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_param_double_unescape"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
@@ -16,6 +18,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/no_ctx_call_under_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/readonly_file_mode"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
@@ -60,7 +63,9 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		defercancelctx.Analyzer,
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
+		grpc_server_stream_send_concurrent.Analyzer,
 		http_json_decode_trailing.Analyzer,
+		http_json_decode_unknown_fields.Analyzer,
 		http_param_double_unescape.Analyzer,
 		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
@@ -68,6 +73,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		no_ctx_call_under_lock.Analyzer,
 		nondeterministic_map_first.Analyzer,
 		putvaluefield.Analyzer,
+		readonly_file_mode.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		test_build_windows_exe.Analyzer,

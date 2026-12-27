@@ -29,7 +29,9 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
+| `grpc_server_stream_send_concurrent` | 标记在 goroutine 闭包或回调函数字面量中对 gRPC `ServerStream` 实现调用 `Send`/`SendMsg`、且所在闭包未持有 `sync.Mutex`/`sync.RWMutex` `Lock()` 的代码；忽略直接顺序发送、已加锁发送、非 `ServerStream` 接收者、`*_test.go` 和生成文件 | 稳定 |
 | `http_json_decode_trailing` | 标记 `http.ResponseWriter`/`*http.Request` 处理函数中的 `json.NewDecoder(...).Decode(...)` 调用未通过后续 `io.EOF` 检查或 `dec.More()` 验证尾随 JSON；豁免流式 NDJSON 循环、已验证的解码辅助函数、`*_test.go` 和生成文件 | 稳定 |
+| `http_json_decode_unknown_fields` | 标记对 HTTP 请求体（`(*http.Request).Body` 及其派生的 reader）调用 `json.NewDecoder(...).Decode(...)` 前未在同一解码器上调用 `DisallowUnknownFields()` 的代码；忽略非请求体 reader 的解码、解码到未赋值的 `any`、`map[string]any` 或 `json.RawMessage` 等开放式目标的情况、`*_test.go` 和生成文件；刻意保持宽松行为的旧接口可用 `//nolint:tmgocheck` 显式豁免 | 稳定 |
 | `http_param_double_unescape` | 标记对已完成百分号解码的 HTTP/URL 值（`chi.URLParam`、`(*http.Request).PathValue`、`(*url.URL).Path`、`url.Values.Get`）直接或经局部变量/`strings.TrimSpace` 传入 `url.PathUnescape` 或 `url.QueryUnescape` 的重复解码调用；忽略原始来源（`RawPath`、`EscapedPath`、`RequestURI`）、`*_test.go` 和生成文件 | 稳定 |
 | `json_time_omitempty` | 标记 `json` 标签使用 `omitempty` 且未使用 `omitzero` 的非指针 `time.Time` 结构体字段；`omitempty` 不会省略零值时间戳，而是仍将其输出到 JSON 中，建议改用 `*time.Time` 或 `omitzero` | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
@@ -37,6 +39,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `no_ctx_call_under_lock` | 标记持有 `sync.Mutex`/`sync.RWMutex` 临界区时调用首个参数为 `context.Context` 的接口方法或外部函数；豁免纯 context 辅助函数、日志/遥测调用、`*_test.go` 和生成文件 | 稳定 |
 | `nondeterministic_map_first` | 标记 map 的 `range` 循环在首轮返回或跳出以选中任意条目，或在条件分支中选择由 key/value 派生的结果但缺少确定性决胜规则；允许成员判断、单元素保护、切片收集和可交换聚合 | 稳定 |
 | `putvaluefield` | 标记 update/PUT/PATCH/policy/governance/set 请求 DTO 中的裸值类型字段（`bool`、整数、浮点数及命名 string 枚举类型），避免 JSON 中省略的字段以零值静默覆盖现有状态 | 稳定 |
+| `readonly_file_mode` | 标记跨平台 Go 文件中传给 `os.WriteFile`、`os.Chmod`、`os.OpenFile` 或 `(*os.File).Chmod` 且缺少所有者写位（`mode & 0o200 == 0`，如 `0o444`、`0o400`、`0o555`、`0o500`）的常量文件模式；在 Windows 上此类模式会设置 `FILE_ATTRIBUTE_READONLY`，导致 `os.RemoveAll`、`t.TempDir()` 清理和覆盖操作失败；忽略零值模式、生成文件以及仅限 Unix 的构建标签或文件名后缀文件 | 稳定 |
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `test_build_windows_exe` | 标记测试中通过 `exec.Command` 或 `exec.CommandContext` 执行 `go build -o` 时，输出路径可静态确定且缺少 Windows `.exe` 后缀，同时该调用无法通过外层分支条件、不可变局部别名或包级常量、终止测试的调用证明在 Windows 上不可达，且文件没有生效的非 Windows 构建约束（包括自定义构建标签）的代码 | 稳定 |
@@ -49,6 +52,15 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `unbounded_package_map_cache` | 标记在 `init()` 之外被写入且没有任何 `delete`、`clear`、map 替换或 `weak.Pointer` 键回收路径的包级 map 变量及包级结构体 map 字段；忽略只读/仅在 `init()` 中初始化的表、`*_test.go` 和生成文件 | 稳定 |
 | `urlqueryerr` | 标记对入站 HTTP 请求 URL 调用 `URL.Query()` 的代码，该调用会静默丢弃查询参数解析错误，应改用 `url.ParseQuery(...)` 并显式处理错误 | 稳定 |
 <!-- rules:end -->
+
+## 豁免 http_json_decode_unknown_fields
+
+`http_json_decode_unknown_fields` 建议通过 `dec.DisallowUnknownFields()` 严格解码请求体。
+对于刻意保持宽松行为的旧接口，优先迁移到严格解码；确需保留宽松行为时，请在解码调用上显式豁免：
+
+```go
+_ = dec.Decode(&payload) //nolint:tmgocheck // intentionally permissive legacy endpoint
+```
 
 ## 配置 layerdag
 
