@@ -453,6 +453,32 @@ func TestPluginExposesNoCtxCallUnderLock(t *testing.T) {
 	}
 }
 
+func TestPluginExposesGRPCServerStreamSendConcurrent(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "grpc_server_stream_send_concurrent" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "grpc_server_stream_send_concurrent", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose grpc_server_stream_send_concurrent analyzer")
+	}
+}
+
 func TestPluginExposesHTTPParamDoubleUnescape(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

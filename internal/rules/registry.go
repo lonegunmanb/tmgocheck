@@ -8,6 +8,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/grpc_server_stream_send_concurrent"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_trailing"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_unknown_fields"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_param_double_unescape"
@@ -62,6 +63,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		defercancelctx.Analyzer,
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
+		grpc_server_stream_send_concurrent.Analyzer,
 		http_json_decode_trailing.Analyzer,
 		http_json_decode_unknown_fields.Analyzer,
 		http_param_double_unescape.Analyzer,
