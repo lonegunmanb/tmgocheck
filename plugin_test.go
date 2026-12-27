@@ -252,6 +252,32 @@ func TestPluginExposesHTTPJSONDecodeTrailing(t *testing.T) {
 	}
 }
 
+func TestPluginExposesHTTPJSONDecodeUnknownFields(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "http_json_decode_unknown_fields" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "http_json_decode_unknown_fields", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose http_json_decode_unknown_fields analyzer")
+	}
+}
+
 func TestPluginExposesUnboundedMakeCap(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

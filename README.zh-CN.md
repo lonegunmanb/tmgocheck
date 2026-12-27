@@ -30,6 +30,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
 | `http_json_decode_trailing` | 标记 `http.ResponseWriter`/`*http.Request` 处理函数中的 `json.NewDecoder(...).Decode(...)` 调用未通过后续 `io.EOF` 检查或 `dec.More()` 验证尾随 JSON；豁免流式 NDJSON 循环、已验证的解码辅助函数、`*_test.go` 和生成文件 | 稳定 |
+| `http_json_decode_unknown_fields` | 标记对 HTTP 请求体（`(*http.Request).Body` 及其派生的 reader）调用 `json.NewDecoder(...).Decode(...)` 前未在同一解码器上调用 `DisallowUnknownFields()` 的代码；忽略非请求体 reader 的解码、解码到未赋值的 `any`、`map[string]any` 或 `json.RawMessage` 等开放式目标的情况、`*_test.go` 和生成文件；刻意保持宽松行为的旧接口可用 `//nolint:tmgocheck` 显式豁免 | 稳定 |
 | `http_param_double_unescape` | 标记对已完成百分号解码的 HTTP/URL 值（`chi.URLParam`、`(*http.Request).PathValue`、`(*url.URL).Path`、`url.Values.Get`）直接或经局部变量/`strings.TrimSpace` 传入 `url.PathUnescape` 或 `url.QueryUnescape` 的重复解码调用；忽略原始来源（`RawPath`、`EscapedPath`、`RequestURI`）、`*_test.go` 和生成文件 | 稳定 |
 | `json_time_omitempty` | 标记 `json` 标签使用 `omitempty` 且未使用 `omitzero` 的非指针 `time.Time` 结构体字段；`omitempty` 不会省略零值时间戳，而是仍将其输出到 JSON 中，建议改用 `*time.Time` 或 `omitzero` | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
@@ -49,6 +50,15 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `unbounded_package_map_cache` | 标记在 `init()` 之外被写入且没有任何 `delete`、`clear`、map 替换或 `weak.Pointer` 键回收路径的包级 map 变量及包级结构体 map 字段；忽略只读/仅在 `init()` 中初始化的表、`*_test.go` 和生成文件 | 稳定 |
 | `urlqueryerr` | 标记对入站 HTTP 请求 URL 调用 `URL.Query()` 的代码，该调用会静默丢弃查询参数解析错误，应改用 `url.ParseQuery(...)` 并显式处理错误 | 稳定 |
 <!-- rules:end -->
+
+## 豁免 http_json_decode_unknown_fields
+
+`http_json_decode_unknown_fields` 建议通过 `dec.DisallowUnknownFields()` 严格解码请求体。
+对于刻意保持宽松行为的旧接口，优先迁移到严格解码；确需保留宽松行为时，请在解码调用上显式豁免：
+
+```go
+_ = dec.Decode(&payload) //nolint:tmgocheck // intentionally permissive legacy endpoint
+```
 
 ## 配置 layerdag
 
