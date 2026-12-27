@@ -17,6 +17,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/no_ctx_call_under_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/readonly_file_mode"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
@@ -70,6 +71,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		no_ctx_call_under_lock.Analyzer,
 		nondeterministic_map_first.Analyzer,
 		putvaluefield.Analyzer,
+		readonly_file_mode.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		test_build_windows_exe.Analyzer,

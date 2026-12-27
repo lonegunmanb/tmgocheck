@@ -504,3 +504,29 @@ func TestPluginExposesTestTempdirUnclosedResource(t *testing.T) {
 		t.Fatal("plugin did not expose test_tempdir_unclosed_resource analyzer")
 	}
 }
+
+func TestPluginExposesReadonlyFileMode(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "readonly_file_mode" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "readonly_file_mode", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive")
+	}
+	if !found {
+		t.Fatal("plugin did not expose readonly_file_mode analyzer")
+	}
+}
