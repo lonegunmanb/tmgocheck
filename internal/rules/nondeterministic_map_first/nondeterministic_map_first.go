@@ -318,16 +318,6 @@ func (c *checker) rangeVarObject(expr ast.Expr) types.Object {
 	return c.pass.TypesInfo.Uses[id]
 }
 
-func (c *checker) rangeLabel(stmt *ast.RangeStmt) string {
-	if stmt == nil {
-		return ""
-	}
-	if labeled, ok := c.parents[stmt].(*ast.LabeledStmt); ok && labeled != nil && labeled.Stmt == stmt {
-		return labeled.Label.Name
-	}
-	return ""
-}
-
 type mapRefKind uint8
 
 const (

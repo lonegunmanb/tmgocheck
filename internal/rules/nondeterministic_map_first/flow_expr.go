@@ -1029,12 +1029,6 @@ func (a *rangeFlow) isCallerOwnedPointer(obj types.Object) bool {
 	if obj == nil || a.c.pass == nil || a.c.pass.Pkg == nil {
 		return false
 	}
-	variable, ok := obj.(*types.Var)
-	if !ok || variable == nil || !variable.IsField() {
-		if ok && variable != nil && variable.Parent() != nil && variable.Parent() != a.c.pass.Pkg.Scope() {
-			// Locals are not caller-owned. Parameters are identified below.
-		}
-	}
 	fn := a.enclosingFuncNode()
 	if fn == nil {
 		return false

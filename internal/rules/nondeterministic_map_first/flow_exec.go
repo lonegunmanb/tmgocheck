@@ -1,7 +1,6 @@
 package nondeterministic_map_first
 
 import (
-	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -476,9 +475,8 @@ func (a *rangeFlow) execSwitch(stmt *ast.SwitchStmt, st *flowState) []flow {
 	var out []flow
 	var fallthroughStates []*flowState
 	for _, clause := range clauses {
-		direct := base
+		var direct []*flowState
 		if clause.List != nil {
-			direct = nil
 			for _, expr := range clause.List {
 				var cond ast.Expr
 				if stmt.Tag != nil {
@@ -908,11 +906,4 @@ func joinStrings(values []string, sep string) string {
 		out += sep + value
 	}
 	return out
-}
-
-func (a *rangeFlow) describeState(st *flowState) string {
-	if st == nil {
-		return "nil"
-	}
-	return fmt.Sprintf("env=%d fields=%d effects=%d", len(st.env), len(st.fields), len(st.effects))
 }

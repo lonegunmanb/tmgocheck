@@ -3,7 +3,6 @@ package nondeterministic_map_first
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"sort"
@@ -145,7 +144,7 @@ func (a *rangeFlow) initialState() *flowState {
 	if funcNode == nil {
 		return state
 	}
-	var walk func(ast.Node) bool
+	var walk func(ast.Node) bool //nolint:staticcheck // This recursive closure requires separate declaration and assignment.
 	walk = func(node ast.Node) bool {
 		if node == nil {
 			return false
@@ -308,7 +307,7 @@ func (a *rangeFlow) stateDedupKey(st *flowState) string {
 }
 
 func writeValueKey(b *strings.Builder, value abstractValue) {
-	b.WriteString(fmt.Sprintf("%d:%t:%s:%t:%d:%t:%t:%s", value.kind, value.hasConst, value.constKey, value.keyAlias, value.aggKind, value.unsigned, value.collectionUpdated, objectKey(value.aliasObj)))
+	fmt.Fprintf(b, "%d:%t:%s:%t:%d:%t:%t:%s", value.kind, value.hasConst, value.constKey, value.keyAlias, value.aggKind, value.unsigned, value.collectionUpdated, objectKey(value.aliasObj))
 }
 
 func (a *rangeFlow) run() {
@@ -678,8 +677,7 @@ func (c *checker) singletonAtExit(node ast.Node, stmt *ast.RangeStmt) bool {
 		return true
 	}
 	// A guard can also be the case expression of a tagless switch.
-	child := node
-	for parent := c.parents[child]; parent != nil; child, parent = parent, c.parents[parent] {
+	for parent := c.parents[node]; parent != nil; parent = c.parents[parent] {
 		clause, ok := parent.(*ast.CaseClause)
 		if !ok || clause == nil || clause.List == nil {
 			continue
@@ -704,13 +702,3 @@ func (c *checker) atMostOneExitProof(cond ast.Expr, wantTruth bool, stmt *ast.Ra
 	}
 	return false
 }
-
-func (a *rangeFlow) debugExits(exits []*exitObservation) string {
-	var b strings.Builder
-	for i, obs := range exits {
-		fmt.Fprintf(&b, "#%d kind=%d exact=%s entry=%t cond=%t single=%t agg=%t coll=%t sig=%s;", i, obs.kind, obs.exactKey, obs.entryDependent, obs.entryConditional, obs.singleton, obs.aggregatePartial, obs.collectionPartial, obs.signature)
-	}
-	return b.String()
-}
-
-var _ = constant.MakeInt64

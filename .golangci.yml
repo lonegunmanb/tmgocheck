@@ -40,7 +40,7 @@ linters:
     paths:
       - '(^|/)testdata/'
     rules:
-      - path: 'internal/rules/(maprangehash/maprangehash|shallow_clone_alias/shallow_clone_alias|unbounded_make_cap/unbounded_make_cap)\.go$'
+      - path: 'internal/rules/(http_json_decode_unknown_fields/flow|maprangehash/maprangehash|no_ctx_call_under_lock/no_ctx_call_under_lock|nondeterministic_map_first/(flow_analysis|flow_exec|flow_expr|nondeterministic_map_first)|shallow_clone_alias/shallow_clone_alias|unbounded_make_cap/unbounded_make_cap)\.go$'
         linters:
           - funlen
           - gocognit
