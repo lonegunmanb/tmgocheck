@@ -3,7 +3,6 @@ package nondeterministic_map_first
 import (
 	"go/ast"
 	"go/types"
-	"strings"
 )
 
 type valueKind uint8
@@ -50,13 +49,6 @@ func entryValue() abstractValue {
 
 func (v abstractValue) entryLike() bool {
 	return v.kind == valEntry || v.kind == valAggregate || v.kind == valCollection
-}
-
-func (v abstractValue) dependsOnEntry() bool {
-	if v.hasConst {
-		return false
-	}
-	return v.kind == valEntry
 }
 
 func (v abstractValue) sameAs(other abstractValue) bool {
@@ -117,28 +109,6 @@ func (s *flowState) clone() *flowState {
 		out.keyExcluded[key] = value
 	}
 	return out
-}
-
-func (s *flowState) signature() string {
-	if s == nil {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("k=")
-	b.WriteString(s.keyExact)
-	if s.keyNonInvariant {
-		b.WriteString("!n")
-	}
-	if s.entryConditional {
-		b.WriteString("!e")
-	}
-	for _, e := range s.effects {
-		b.WriteString("|e=")
-		b.WriteString(e.kind)
-		b.WriteByte(':')
-		b.WriteString(e.sig)
-	}
-	return b.String()
 }
 
 func mergeFlowStates(states []*flowState) *flowState {

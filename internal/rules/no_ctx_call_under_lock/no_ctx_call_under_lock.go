@@ -2146,15 +2146,18 @@ func (c *checker) collectValueAliases(file *ast.File) {
 		}
 		return true
 	})
+	objectsByAliasKey := make(map[string]types.Object, len(candidates))
+	for object := range candidates {
+		objectsByAliasKey[fmt.Sprintf("obj:%p", object)] = object
+	}
 	for pass := 0; pass < len(candidates); pass++ {
 		changed := false
 		for object, key := range candidates {
-			for other, otherKey := range candidates {
-				if object != other && key == fmt.Sprintf("obj:%p", other) && key != otherKey {
-					candidates[object] = otherKey
-					changed = true
-					break
-				}
+			other := objectsByAliasKey[key]
+			otherKey := candidates[other]
+			if other != nil && object != other && key != otherKey {
+				candidates[object] = otherKey
+				changed = true
 			}
 		}
 		if !changed {

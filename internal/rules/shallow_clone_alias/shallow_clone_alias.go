@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -331,12 +332,22 @@ func directAliasTarget(s *flowState, v *avalue) types.Object {
 	if s == nil || v == nil || v.pointee == nil {
 		return nil
 	}
+	var matches []types.Object
 	for obj, cell := range s.vars {
 		if cell == v.pointee {
-			return obj
+			matches = append(matches, obj)
 		}
 	}
-	return nil
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].Pos() != matches[j].Pos() {
+			return matches[i].Pos() < matches[j].Pos()
+		}
+		return matches[i].String() < matches[j].String()
+	})
+	if len(matches) == 0 {
+		return nil
+	}
+	return matches[0]
 }
 
 func min(a, b int) int {
