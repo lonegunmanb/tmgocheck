@@ -43,8 +43,10 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
 | `test_build_windows_exe` | 标记测试中通过 `exec.Command` 或 `exec.CommandContext` 执行 `go build -o` 时，输出路径可静态确定且缺少 Windows `.exe` 后缀，同时该调用无法通过外层分支条件、不可变局部别名或包级常量、终止测试的调用证明在 Windows 上不可达，且文件没有生效的非 Windows 构建约束（包括自定义构建标签）的代码 | 稳定 |
+| `test_exec_env_windows_base` | 标记跨平台 `*_test.go` 中将 `exec.Cmd.Env` 替换为新建 `[]string` 字面量（或由该字面量初始化的局部变量）却缺少 Windows 基础环境变量 `SYSTEMROOT` 及 `TEMP`/`TMP` 中至少一个（按 `KEY=` 前缀不区分大小写匹配）的赋值；忽略生成文件、仅限 Unix 的构建标签或操作系统文件名后缀文件、`nil` 赋值、派生自 `os.Environ()`/`cmd.Environ()` 的环境、辅助函数或循环派生的环境以及安全字面量 | 稳定 |
 | `test_no_long_sleep` | 标记 `*_test.go` 文件中编译期常量时长不小于 250ms 的 `time.Sleep` 调用（可通过 `threshold` 参数或插件设置配置），建议改用同步机制或轮询而非长时间休眠 | 稳定 |
 | `test_no_unconditional_line1_skip` | 标记首个实质语句（跳过开头的 `t.Parallel()` 与 `t.Helper()` 调用后）无条件调用 `t.Skip`、`t.Skipf` 或 `t.SkipNow` 的 `Test*` 函数和 `t.Run` 子测试闭包；允许环境条件跳过以及准备后带 `PENDING_IMPL` 的跳过 | 稳定 |
+| `test_setenv_tmpdir_portable` | 标记跨平台 `*_test.go` 文件中通过 `t.Setenv`、`b.Setenv`、`f.Setenv`、`testing.TB.Setenv` 或 `os.Setenv` 设置 `TMPDIR`、但同一函数或函数字面量作用域内未同时设置 `TMP` 与 `TEMP` 的代码；Windows 的 `os.TempDir()` 读取 `TMP`/`TEMP` 并忽略 `TMPDIR`；忽略生成文件以及仅限 Unix 的构建标签或操作系统文件名后缀文件 | 稳定 |
 | `test_tempdir_unclosed_resource` | 标记 `*_test.go` 文件中基于 `t.TempDir()`（或其派生路径）打开、且类型具有 `Close()` 或 `Close() error` 方法却未通过 `defer`、`t.Cleanup` 或直接调用关闭、未返回给调用方、也未移交给已关闭/已返回父对象的资源 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
