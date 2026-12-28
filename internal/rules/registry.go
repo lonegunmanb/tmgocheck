@@ -24,6 +24,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_long_sleep"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_unconditional_line1_skip"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_setenv_tmpdir_portable"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tempdir_unclosed_resource"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
@@ -79,6 +80,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		test_build_windows_exe.Analyzer,
 		test_no_long_sleep.NewAnalyzer(config.TestNoLongSleep),
 		test_no_unconditional_line1_skip.Analyzer,
+		test_setenv_tmpdir_portable.Analyzer,
 		test_tempdir_unclosed_resource.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
