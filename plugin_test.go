@@ -625,3 +625,40 @@ func TestPluginExposesTestExecEnvWindowsBase(t *testing.T) {
 		t.Fatal("plugin did not expose test_exec_env_windows_base analyzer")
 	}
 }
+
+func TestPluginExposesFileURLWindowsDrive(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "file_url_windows_drive" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "file_url_windows_drive", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(
+			t,
+			testdata,
+			analyzer,
+			"positive",
+			"negative",
+			"generated",
+			"dedup",
+			"pkgfact/provider",
+			"pkgfact/consumer",
+			"pkginit",
+		)
+	}
+	if !found {
+		t.Fatal("plugin did not expose file_url_windows_drive analyzer")
+	}
+}

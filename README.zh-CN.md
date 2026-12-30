@@ -29,6 +29,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
+| `file_url_windows_drive` | 标记通过字符串拼接或 `fmt` 格式化把可能为 Windows 盘符路径（`C:\...`）的文件系统路径拼成 `file://` URL、从而产生错误的 `file://C:/...` URL 的代码；忽略显式 `file:///` 前缀、以 `/` 开头的字面量或 `strings.HasPrefix(..., "/")` 保护、安全的常量，以及 `Path` 在盘符前已以 `/` 开头的 `url.URL` 值 | 稳定 |
 | `grpc_server_stream_send_concurrent` | 标记在 goroutine 闭包或回调函数字面量中对 gRPC `ServerStream` 实现调用 `Send`/`SendMsg`、且所在闭包未持有 `sync.Mutex`/`sync.RWMutex` `Lock()` 的代码；忽略直接顺序发送、已加锁发送、非 `ServerStream` 接收者、`*_test.go` 和生成文件 | 稳定 |
 | `http_json_decode_trailing` | 标记 `http.ResponseWriter`/`*http.Request` 处理函数中的 `json.NewDecoder(...).Decode(...)` 调用未通过后续 `io.EOF` 检查或 `dec.More()` 验证尾随 JSON；豁免流式 NDJSON 循环、已验证的解码辅助函数、`*_test.go` 和生成文件 | 稳定 |
 | `http_json_decode_unknown_fields` | 标记对 HTTP 请求体（`(*http.Request).Body` 及其派生的 reader）调用 `json.NewDecoder(...).Decode(...)` 前未在同一解码器上调用 `DisallowUnknownFields()` 的代码；忽略非请求体 reader 的解码、解码到未赋值的 `any`、`map[string]any` 或 `json.RawMessage` 等开放式目标的情况、`*_test.go` 和生成文件；刻意保持宽松行为的旧接口可用 `//nolint:tmgocheck` 显式豁免 | 稳定 |
