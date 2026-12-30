@@ -19,6 +19,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/putvaluefield"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/readonly_file_mode"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/serial_analysistest_run"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
@@ -76,6 +77,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		nondeterministic_map_first.Analyzer,
 		putvaluefield.Analyzer,
 		readonly_file_mode.Analyzer,
+		serial_analysistest_run.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
 		test_build_windows_exe.Analyzer,

@@ -363,6 +363,23 @@ func TestPluginExposesTestNoLongSleep(t *testing.T) {
 	t.Fatal("plugin did not expose test_no_long_sleep analyzer")
 }
 
+func TestPluginExposesSerialAnalysistestRun(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "serial_analysistest_run" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose serial_analysistest_run analyzer")
+}
+
 func TestPluginTestNoLongSleepSettings(t *testing.T) {
 	cases := []map[string]any{
 		{
