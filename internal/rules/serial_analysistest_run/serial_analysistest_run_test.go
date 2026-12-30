@@ -11,8 +11,6 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	testdata := analysistest.TestData()
-	// PENDING_IMPL: Remove this skip once the analyzer is registered.
-	t.Skip("pending implementation in next worker")
 
 	analyzers, err := rules.Analyzers()
 	if err != nil {

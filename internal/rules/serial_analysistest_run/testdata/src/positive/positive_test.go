@@ -74,3 +74,42 @@ func TestSequentialCallsAcrossParentAndNestedSerialSubtests(t *testing.T) {
 		})
 	})
 }
+
+func TestNestedParallelSubtestDoesNotExemptOuterLoop(t *testing.T) {
+	t.Run("outer", func(t *testing.T) {
+		for _, pattern := range []string{"one", "two"} {
+			analysistest.Run(t, "testdata", nil, pattern) // want `analysistest`
+		}
+		t.Run("inner", func(t *testing.T) {
+			t.Parallel()
+			for _, pattern := range []string{"one", "two"} {
+				analysistest.RunWithSuggestedFixes(t, "testdata", nil, pattern)
+			}
+		})
+	})
+}
+
+func TestNestedParallelSubtestDoesNotExemptOuterSequentialCalls(t *testing.T) {
+	t.Run("outer", func(t *testing.T) {
+		analysistest.Run(t, "testdata", nil, "one")
+		analysistest.RunWithSuggestedFixes(t, "testdata", nil, "two")
+		analysistest.Run(t, "testdata", nil, "three") // want `analysistest`
+		t.Run("inner", func(t *testing.T) {
+			t.Parallel()
+			for _, pattern := range []string{"one", "two"} {
+				analysistest.RunWithSuggestedFixes(t, "testdata", nil, pattern)
+			}
+		})
+	})
+}
+
+func TestNestedFuncLitParallelDoesNotExemptOuterCallback(t *testing.T) {
+	t.Run("outer", func(t *testing.T) {
+		for _, pattern := range []string{"one", "two"} {
+			analysistest.Run(t, "testdata", nil, pattern) // want `analysistest`
+		}
+		_ = func(t *testing.T) {
+			t.Parallel()
+		}
+	})
+}
