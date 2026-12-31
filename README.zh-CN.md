@@ -45,6 +45,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `serial_analysistest_run` | 标记 `*_test.go` 文件中的 `Test*` 函数在 `for`/`range` 循环内（除非位于调用 `t.Parallel()` 的 `t.Run` 子测试中）或同一函数内顺序调用 `analysistest.Run`、`analysistest.RunWithSuggestedFixes` 三次及以上；建议将多个 fixture 包合并到一次可变参数调用，或将独立子测试标记为 `t.Parallel()` | 稳定 |
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
+| `test_bruteforce_goroutine_loop` | 标记 `*_test.go` 文件中 `Test*` 函数内的 `for` 循环：循环体包含 `go` 语句且可静态确定的编译期常量迭代次数不小于 20（包括 `const` 值、偏移上界或包含上界以及 `for range N`）；建议改用确定性同步（`close(start)` 屏障配合 channel/hook 会合，或使用 `testing/synctest` 运行 2–4 个 goroutine × 1–5 轮），或将压力测试移入 `Benchmark*`；忽略 `Benchmark*`、`Fuzz*`、`Example*`、非测试文件和生成文件 | 稳定 |
 | `test_build_windows_exe` | 标记测试中通过 `exec.Command` 或 `exec.CommandContext` 执行 `go build -o` 时，输出路径可静态确定且缺少 Windows `.exe` 后缀，同时该调用无法通过外层分支条件、不可变局部别名或包级常量、终止测试的调用证明在 Windows 上不可达，且文件没有生效的非 Windows 构建约束（包括自定义构建标签）的代码 | 稳定 |
 | `test_exec_env_windows_base` | 标记跨平台 `*_test.go` 中将 `exec.Cmd.Env` 替换为新建 `[]string` 字面量（或由该字面量初始化的局部变量）却缺少 Windows 基础环境变量 `SYSTEMROOT` 及 `TEMP`/`TMP` 中至少一个（按 `KEY=` 前缀不区分大小写匹配）的赋值；忽略生成文件、仅限 Unix 的构建标签或操作系统文件名后缀文件、`nil` 赋值、派生自 `os.Environ()`/`cmd.Environ()` 的环境、辅助函数或循环派生的环境以及安全字面量 | 稳定 |
 | `test_no_long_sleep` | 标记 `*_test.go` 文件中编译期常量时长不小于 250ms 的 `time.Sleep` 调用（可通过 `threshold` 参数或插件设置配置），建议改用同步机制或轮询而非长时间休眠 | 稳定 |
@@ -117,6 +118,10 @@ linters:
 ```
 
 独立检查器通过 `-test_no_long_sleep.threshold=500ms` 接受相同设置。
+
+## test_bruteforce_goroutine_loop
+
+`test_bruteforce_goroutine_loop` 标记 `*_test.go` 文件中 `Test*` 函数（以及其中的闭包/局部函数）内含 `go` 语句、且可静态确定的编译期常量迭代次数不小于 20 的 `for` 循环；在可识别时，迭代次数由循环初始值、比较运算符和常量步长计算得出。例如 `for i := 0; i < 100; i++`（100 次）、`for i := 0; i <= 19; i++` 和 `for i := 10; i < 30; i++`（20 次）、`for range 50` 或 `const N = 64; for i := 0; i < N; i++`。暴力轮询式竞态循环依赖时序，容易使测试不稳定。应改用确定性同步：`close(start)` 屏障加上 channel 或 hook 会合，或使用 `testing/synctest` 运行 2–4 个 goroutine、1–5 轮。真正的压力测试应放入 `Benchmark*` 函数；`Benchmark*`、`Fuzz*`、`Example*` 以及非测试文件均不受该规则检查。
 
 ## 仓库结构
 

@@ -48,6 +48,7 @@ update both inventories.
 | `serial_analysistest_run` | Flags `Test*` functions in `*_test.go` files that call `analysistest.Run` or `analysistest.RunWithSuggestedFixes` inside a `for`/`range` loop (unless enclosed in a parallel `t.Run` subtest) or three or more times sequentially (including non-parallel `t.Run` subtests); recommends batching fixture packages into one variadic call or marking independent subtests `t.Parallel()` | Stable |
 | `shallow_clone_alias` | Flags `Clone` methods that leave slice, map, pointer, or nested reference fields aliased to the receiver, including shallow container element copies made with `slices.Clone`, `maps.Clone`, or `append([]E(nil), src...)` | Stable |
 | `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
+| `test_bruteforce_goroutine_loop` | Flags `Test*` loops in `*_test.go` files that spawn goroutines (`go` statements) with a statically determined compile-time constant iteration count of at least 20 (including `const` values, offset or inclusive bounds, and `for range N`), advising deterministic synchronization (`close(start)` barrier + channel/hook rendezvous or `testing/synctest` with 2–4 goroutines x 1–5 rounds) or moving stress tests into `Benchmark*`; ignores `Benchmark*`, `Fuzz*`, `Example*`, non-test files, and generated files | Stable |
 | `test_build_windows_exe` | Flags tests that invoke `exec.Command` or `exec.CommandContext` with `go build -o` and a statically known output path missing the Windows `.exe` suffix unless each call is proven unreachable on Windows through enclosing branch conditions, immutable local aliases or package constants, or terminating testing calls, or the file has an effective non-Windows build constraint (including custom build tags) | Stable |
 | `test_exec_env_windows_base` | Flags cross-platform `*_test.go` assignments that replace `exec.Cmd.Env` with a freshly constructed `[]string` literal (or a local variable initialized from one) lacking Windows base variables `SYSTEMROOT` and at least one of `TEMP`/`TMP` (matched case-insensitively on the `KEY=` prefix); ignores generated files, Unix-only build-tagged or OS-suffixed files, nil assignments, `os.Environ()`/`cmd.Environ()` derivations, helper or loop-derived environments, and safe literals | Stable |
 | `test_no_long_sleep` | Flags `time.Sleep` calls in `*_test.go` files whose compile-time constant duration is at least 250ms (configurable via the `threshold` flag or plugin settings), encouraging synchronization or polling instead of long sleeps | Stable |
@@ -124,6 +125,20 @@ linters:
 
 The standalone checker accepts the same setting as
 `-test_no_long_sleep.threshold=500ms`.
+
+## test_bruteforce_goroutine_loop
+
+`test_bruteforce_goroutine_loop` flags `for` loops inside `Test*` functions in
+`*_test.go` files that spawn goroutines and execute at least 20 iterations,
+deriving the iteration count from the loop's initial value, comparison
+operator, and constant step where statically recognizable. Examples include
+`for i := 0; i < 100; i++` (100 iterations), `for i := 0; i <= 19; i++` and
+`for i := 10; i < 30; i++` (20 iterations), `for range 50`, and
+`const N = 64; for i := 0; i < N; i++`. Brute-force race loops rely on timing
+and make tests flaky. Prefer deterministic synchronization: a `close(start)`
+barrier plus channel or hook rendezvous, or `testing/synctest` with 2–4
+goroutines for 1–5 rounds. Keep genuine stress tests in `Benchmark*` functions,
+which are exempt along with `Fuzz*`, `Example*`, and non-test files.
 
 ## Whole-module checker: `tmgocheck-whole`
 

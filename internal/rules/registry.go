@@ -24,6 +24,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/serial_analysistest_run"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_bruteforce_goroutine_loop"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_exec_env_windows_base"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_long_sleep"
@@ -85,6 +86,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		serial_analysistest_run.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
+		test_bruteforce_goroutine_loop.Analyzer,
 		test_build_windows_exe.Analyzer,
 		test_exec_env_windows_base.Analyzer,
 		test_no_long_sleep.NewAnalyzer(config.TestNoLongSleep),
