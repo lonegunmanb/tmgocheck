@@ -36,6 +36,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `http_param_double_unescape` | 标记对已完成百分号解码的 HTTP/URL 值（`chi.URLParam`、`(*http.Request).PathValue`、`(*url.URL).Path`、`url.Values.Get`）直接或经局部变量/`strings.TrimSpace` 传入 `url.PathUnescape` 或 `url.QueryUnescape` 的重复解码调用；忽略原始来源（`RawPath`、`EscapedPath`、`RequestURI`）、`*_test.go` 和生成文件 | 稳定 |
 | `json_time_omitempty` | 标记 `json` 标签使用 `omitempty` 且未使用 `omitzero` 的非指针 `time.Time` 结构体字段；`omitempty` 不会省略零值时间戳，而是仍将其输出到 JSON 中，建议改用 `*time.Time` 或 `omitzero` | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
+| `locked_method_without_lock` | 标记非 `*Locked` 函数调用带有 `sync.Mutex`/`sync.RWMutex` 字段类型的 `*Locked` 接收者辅助方法，但调用方未持有匹配的接收者锁；识别 `Lock`/`RLock`/`TryLock`、显式及延迟解锁、嵌入锁和常量分支，并跳过 `init()` 以及接收者在逃逸前的 `New*` 构造器内调用 | 稳定 |
 | `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
 | `no_ctx_call_under_lock` | 标记持有 `sync.Mutex`/`sync.RWMutex` 临界区时调用首个参数为 `context.Context` 的接口方法或外部函数；豁免纯 context 辅助函数、日志/遥测调用、`*_test.go` 和生成文件 | 稳定 |
 | `nondeterministic_map_first` | 标记 map 的 `range` 循环在首轮返回或跳出以选中任意条目，或在条件分支中选择由 key/value 派生的结果但缺少确定性决胜规则；允许成员判断、单元素保护、切片收集和可交换聚合 | 稳定 |
@@ -44,6 +45,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `serial_analysistest_run` | 标记 `*_test.go` 文件中的 `Test*` 函数在 `for`/`range` 循环内（除非位于调用 `t.Parallel()` 的 `t.Run` 子测试中）或同一函数内顺序调用 `analysistest.Run`、`analysistest.RunWithSuggestedFixes` 三次及以上；建议将多个 fixture 包合并到一次可变参数调用，或将独立子测试标记为 `t.Parallel()` | 稳定 |
 | `shallow_clone_alias` | 标记 `Clone` 方法将切片、map、指针或嵌套引用字段仍与接收者共享别名，包括使用 `slices.Clone`、`maps.Clone` 或 `append([]E(nil), src...)` 浅拷贝容器元素的情况 | 稳定 |
 | `stringbyterune` | 标记未做 ASCII 快速路径检查的 `rune(s[i])` 原始字符串字节转换（以及直接由 `s[i]` 赋值的局部变量），避免非 ASCII UTF-8 字节被错误解码为 rune | 稳定 |
+| `test_bruteforce_goroutine_loop` | 标记 `*_test.go` 文件中 `Test*` 函数内的 `for` 循环：循环体包含 `go` 语句且可静态确定的编译期常量迭代次数不小于 20（包括 `const` 值、偏移上界或包含上界以及 `for range N`）；建议改用确定性同步（`close(start)` 屏障配合 channel/hook 会合，或使用 `testing/synctest` 运行 2–4 个 goroutine × 1–5 轮），或将压力测试移入 `Benchmark*`；忽略 `Benchmark*`、`Fuzz*`、`Example*`、非测试文件和生成文件 | 稳定 |
 | `test_build_windows_exe` | 标记测试中通过 `exec.Command` 或 `exec.CommandContext` 执行 `go build -o` 时，输出路径可静态确定且缺少 Windows `.exe` 后缀，同时该调用无法通过外层分支条件、不可变局部别名或包级常量、终止测试的调用证明在 Windows 上不可达，且文件没有生效的非 Windows 构建约束（包括自定义构建标签）的代码 | 稳定 |
 | `test_exec_env_windows_base` | 标记跨平台 `*_test.go` 中将 `exec.Cmd.Env` 替换为新建 `[]string` 字面量（或由该字面量初始化的局部变量）却缺少 Windows 基础环境变量 `SYSTEMROOT` 及 `TEMP`/`TMP` 中至少一个（按 `KEY=` 前缀不区分大小写匹配）的赋值；忽略生成文件、仅限 Unix 的构建标签或操作系统文件名后缀文件、`nil` 赋值、派生自 `os.Environ()`/`cmd.Environ()` 的环境、辅助函数或循环派生的环境以及安全字面量 | 稳定 |
 | `test_no_long_sleep` | 标记 `*_test.go` 文件中编译期常量时长不小于 250ms 的 `time.Sleep` 调用（可通过 `threshold` 参数或插件设置配置），建议改用同步机制或轮询而非长时间休眠 | 稳定 |
@@ -116,6 +118,10 @@ linters:
 ```
 
 独立检查器通过 `-test_no_long_sleep.threshold=500ms` 接受相同设置。
+
+## test_bruteforce_goroutine_loop
+
+`test_bruteforce_goroutine_loop` 标记 `*_test.go` 文件中 `Test*` 函数（以及其中的闭包/局部函数）内含 `go` 语句、且可静态确定的编译期常量迭代次数不小于 20 的 `for` 循环；在可识别时，迭代次数由循环初始值、比较运算符和常量步长计算得出。例如 `for i := 0; i < 100; i++`（100 次）、`for i := 0; i <= 19; i++` 和 `for i := 10; i < 30; i++`（20 次）、`for range 50` 或 `const N = 64; for i := 0; i < N; i++`。暴力轮询式竞态循环依赖时序，容易使测试不稳定。应改用确定性同步：`close(start)` 屏障加上 channel 或 hook 会合，或使用 `testing/synctest` 运行 2–4 个 goroutine、1–5 轮。真正的压力测试应放入 `Benchmark*` 函数；`Benchmark*`、`Fuzz*`、`Example*` 以及非测试文件均不受该规则检查。
 
 ## 仓库结构
 

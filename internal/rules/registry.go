@@ -15,6 +15,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_param_double_unescape"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/locked_method_without_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/no_ctx_call_under_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
@@ -23,6 +24,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/serial_analysistest_run"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/shallow_clone_alias"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/stringbyterune"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_bruteforce_goroutine_loop"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_build_windows_exe"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_exec_env_windows_base"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_long_sleep"
@@ -75,6 +77,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		http_param_double_unescape.Analyzer,
 		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
+		locked_method_without_lock.Analyzer,
 		maprangehash.Analyzer,
 		no_ctx_call_under_lock.Analyzer,
 		nondeterministic_map_first.Analyzer,
@@ -83,6 +86,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		serial_analysistest_run.Analyzer,
 		shallow_clone_alias.Analyzer,
 		stringbyterune.Analyzer,
+		test_bruteforce_goroutine_loop.Analyzer,
 		test_build_windows_exe.Analyzer,
 		test_exec_env_windows_base.Analyzer,
 		test_no_long_sleep.NewAnalyzer(config.TestNoLongSleep),

@@ -39,6 +39,7 @@ update both inventories.
 | `http_param_double_unescape` | Flags `url.PathUnescape` and `url.QueryUnescape` calls on already percent-decoded HTTP/URL values (`chi.URLParam`, `(*http.Request).PathValue`, `(*url.URL).Path`, `url.Values.Get`) passed directly or via local variables/`strings.TrimSpace`; ignores raw sources (`RawPath`, `EscapedPath`, `RequestURI`), `*_test.go`, and generated files | Stable |
 | `json_time_omitempty` | Flags non-pointer `time.Time` struct fields whose `json` tag uses `omitempty` without `omitzero`; `omitempty` leaves zero timestamps in JSON output instead of omitting them, so suggests `*time.Time` or `omitzero` | Stable |
 | `layerdag` | Enforces configured ordered package layers by flagging upward imports and synchronous calls from lower layers to higher layers, with optional async/outbox exemptions | Stable |
+| `locked_method_without_lock` | Flags calls from non-`*Locked` functions to `*Locked` receiver helpers on types with `sync.Mutex`/`sync.RWMutex` fields when no matching receiver lock is held; recognizes `Lock`/`RLock`/`TryLock`, explicit and deferred unlocks, embedded locks, constant branches, and skips `init()` plus local receivers in `New*` constructors before escape | Stable |
 | `maprangehash` | Flags writes to a shared `hash.Hash` (direct `Write`, `io.WriteString`, `io.Copy*`, or `fmt.Fprint*`) inside a `range` over a map, which mixes entries in nondeterministic map iteration order; sort map keys or use a fresh hash per entry | Stable |
 | `no_ctx_call_under_lock` | Flags calls to interface methods or external functions whose first parameter is `context.Context` while holding a `sync.Mutex`/`sync.RWMutex` critical section; ignores pure context helpers, logging/telemetry calls, `*_test.go`, and generated files | Stable |
 | `nondeterministic_map_first` | Flags map `range` loops that return or break on the first arbitrary entry, or conditionally select a key/value-derived result without deterministic tie-breaking; allows membership predicates, single-element guards, slice accumulation, and commutative aggregates | Stable |
@@ -47,6 +48,7 @@ update both inventories.
 | `serial_analysistest_run` | Flags `Test*` functions in `*_test.go` files that call `analysistest.Run` or `analysistest.RunWithSuggestedFixes` inside a `for`/`range` loop (unless enclosed in a parallel `t.Run` subtest) or three or more times sequentially (including non-parallel `t.Run` subtests); recommends batching fixture packages into one variadic call or marking independent subtests `t.Parallel()` | Stable |
 | `shallow_clone_alias` | Flags `Clone` methods that leave slice, map, pointer, or nested reference fields aliased to the receiver, including shallow container element copies made with `slices.Clone`, `maps.Clone`, or `append([]E(nil), src...)` | Stable |
 | `stringbyterune` | Flags `rune(s[i])` conversions of raw string bytes (and local variables assigned from them) that are not guarded by an ASCII fast-path check, preventing non-ASCII UTF-8 bytes from being misdecoded as runes | Stable |
+| `test_bruteforce_goroutine_loop` | Flags `Test*` loops in `*_test.go` files that spawn goroutines (`go` statements) with a statically determined compile-time constant iteration count of at least 20 (including `const` values, offset or inclusive bounds, and `for range N`), advising deterministic synchronization (`close(start)` barrier + channel/hook rendezvous or `testing/synctest` with 2–4 goroutines x 1–5 rounds) or moving stress tests into `Benchmark*`; ignores `Benchmark*`, `Fuzz*`, `Example*`, non-test files, and generated files | Stable |
 | `test_build_windows_exe` | Flags tests that invoke `exec.Command` or `exec.CommandContext` with `go build -o` and a statically known output path missing the Windows `.exe` suffix unless each call is proven unreachable on Windows through enclosing branch conditions, immutable local aliases or package constants, or terminating testing calls, or the file has an effective non-Windows build constraint (including custom build tags) | Stable |
 | `test_exec_env_windows_base` | Flags cross-platform `*_test.go` assignments that replace `exec.Cmd.Env` with a freshly constructed `[]string` literal (or a local variable initialized from one) lacking Windows base variables `SYSTEMROOT` and at least one of `TEMP`/`TMP` (matched case-insensitively on the `KEY=` prefix); ignores generated files, Unix-only build-tagged or OS-suffixed files, nil assignments, `os.Environ()`/`cmd.Environ()` derivations, helper or loop-derived environments, and safe literals | Stable |
 | `test_no_long_sleep` | Flags `time.Sleep` calls in `*_test.go` files whose compile-time constant duration is at least 250ms (configurable via the `threshold` flag or plugin settings), encouraging synchronization or polling instead of long sleeps | Stable |
@@ -123,6 +125,20 @@ linters:
 
 The standalone checker accepts the same setting as
 `-test_no_long_sleep.threshold=500ms`.
+
+## test_bruteforce_goroutine_loop
+
+`test_bruteforce_goroutine_loop` flags `for` loops inside `Test*` functions in
+`*_test.go` files that spawn goroutines and execute at least 20 iterations,
+deriving the iteration count from the loop's initial value, comparison
+operator, and constant step where statically recognizable. Examples include
+`for i := 0; i < 100; i++` (100 iterations), `for i := 0; i <= 19; i++` and
+`for i := 10; i < 30; i++` (20 iterations), `for range 50`, and
+`const N = 64; for i := 0; i < N; i++`. Brute-force race loops rely on timing
+and make tests flaky. Prefer deterministic synchronization: a `close(start)`
+barrier plus channel or hook rendezvous, or `testing/synctest` with 2–4
+goroutines for 1–5 rounds. Keep genuine stress tests in `Benchmark*` functions,
+which are exempt along with `Fuzz*`, `Example*`, and non-test files.
 
 ## Whole-module checker: `tmgocheck-whole`
 
