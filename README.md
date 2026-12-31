@@ -124,11 +124,85 @@ linters:
 The standalone checker accepts the same setting as
 `-test_no_long_sleep.threshold=500ms`.
 
+## Whole-module checker: `tmgocheck-whole`
+
+`unwritten_prod_field` runs across an entire Go module, so it is shipped as a
+separate CLI instead of a per-package `go/analysis` plugin. Build and run it
+from a module checkout:
+
+```bash
+go build ./cmd/tmgocheck-whole
+./tmgocheck-whole [-exclude package] [module-dir]
+```
+
+`module-dir` defaults to `.`. It may name the module root or any directory
+inside the module: the checker finds the nearest enclosing `go.mod` and always
+analyzes the entire module root, so running from a nested package cannot report
+a false clean result from only that subtree. A directory outside any Go module
+is rejected with an error.
+
+`-exclude` is repeatable and accepts full package import paths, module-relative
+directory paths, globs, subtree patterns ending in `/...`, the root package
+pattern `.`, and the whole-module subtree pattern `./...`. Exclusion removes
+both declarations and usage evidence (reads, writes, and wrapper escape
+summaries) from the excluded packages, while those packages must still load.
+For example, excluding a provider that contains a field's only write can make
+that field appear unwritten where it is declared and read.
+
+The command invokes the Go toolchain offline with `CGO_ENABLED=0`,
+`GOPROXY=off`, `GONOPROXY=none`, `GOSUMDB=off`, `GOTOOLCHAIN=local`,
+`GOWORK=off`, and `GOPACKAGESDRIVER=off`. Inherited `GOPRIVATE` or `GONOPROXY`
+settings cannot trigger direct private-module network access. The command
+returns `0` for a clean module or a `-h`/`--help` request, `1` when findings
+are reported or the module cannot be loaded, and `2` for command-line usage
+errors.
+
+The checker reports a struct field when production code reads the field but no
+production code in the module writes it. Inside `internal` packages every
+field is in scope regardless of export status. Elsewhere the only exempt fields
+are exported fields of package-level exported structs, since external modules
+may initialize them; unexported fields, fields of unexported named structs,
+and named structs declared locally inside functions remain in scope.
+
+Production code means compiled non-test Go files, including generated files
+marked `// Code generated ... DO NOT EDIT.`. Writes in `*_test.go` files do not
+satisfy production initialization, while constructors and defaulting methods in
+compiled generated files do count.
+
+Production writes include direct and compound assignments, increment/decrement
+statements, keyed and positional composite literals, taking the address of
+field storage (`&value.Field`), and decoder or reflection escapes. Writes and
+addresses that propagate through inline array elements (`array[i]`) count as
+writes to the array field. Element writes or addresses on maps and slices, and
+pointer dereferences such as `*field` or `&*field`, only read the map, slice,
+or pointer field.
+
+Decoder escapes are recognized at the destination argument positions of
+established APIs such as `encoding/json`, `encoding/xml`, `encoding/gob`,
+`encoding/asn1`, `encoding/binary`, YAML, `mapstructure`, protobuf, TOML,
+Viper, and `database/sql` `Scan`, as well as reflection APIs including
+`reflect.ValueOf`. Pointer destinations passed through local forwarding wrappers
+and single-assignment bound decoder method values are propagated to the caller.
+A value argument passed to a lookalike `Decode...` helper is treated as a read,
+not a write. Unknown external decoder-like APIs are only treated as escapes for
+pointer-to-tagged-struct destinations accepted through an interface or pointer
+parameter.
+
+The checker ignores `_test.go` files, blank `_` fields, anonymous embedded
+fields, empty struct values (`struct{}` and named empty structs; pointers such
+as `*struct{}` remain eligible), fields that are never read, and fields or
+struct declarations annotated with `//nolint:unwritten_prod_field`,
+`//nolint:tmgocheck`, or `//nolint:all`. Comma-separated `nolint` rule lists may
+contain spaces between entries, for example
+`//nolint:other, unwritten_prod_field`.
+
 ## Repository layout
 
 ```text
 .
 ├── cmd/tmgocheck/          # Standalone multichecker entry point
+├── cmd/tmgocheck-whole/    # Whole-module unwritten_prod_field CLI
+├── internal/whole/         # Whole-module checker implementation
 ├── internal/rules/         # Central rule registry
 │   └── <rule>/             # One go/analysis rule, tests, and testdata
 ├── .github/workflows/      # Required pull-request and main-branch checks
@@ -160,6 +234,13 @@ Once at least one rule is registered, build the standalone checker with:
 ```bash
 go build ./cmd/tmgocheck
 ./tmgocheck ./...
+```
+
+Build the whole-module checker separately with:
+
+```bash
+go build ./cmd/tmgocheck-whole
+./tmgocheck-whole .
 ```
 
 ## Use as a golangci-lint module plugin

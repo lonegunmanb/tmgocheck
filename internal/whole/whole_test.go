@@ -11,7 +11,6 @@ import (
 )
 
 func TestCrossPackageSiblingReadWithoutProductionWrite(t *testing.T) {
-	t.Skip("pending implementation in next worker")
 	root := fixtureModule(t, map[string]string{
 		"internal/spi/model.go":    `package spi\ntype Record struct { Name string }\n`,
 		"internal/engine/read.go":  `package engine\nimport "github.com/lonegunmanb/tmgocheck/internal/spi"\nfunc Read(r spi.Record) string { return r.Name }\n`,
@@ -22,7 +21,6 @@ func TestCrossPackageSiblingReadWithoutProductionWrite(t *testing.T) {
 }
 
 func TestTestOnlyWritesDoNotSatisfyProductionWrite(t *testing.T) {
-	t.Skip("pending implementation in next worker")
 	root := fixtureModule(t, map[string]string{
 		"internal/model/model.go":      `package model\ntype Record struct { name string }\nfunc Read(r Record) string { return r.name }\n`,
 		"internal/model/model_test.go": `package model\nfunc (r *Record) set() { r.name = "test" }\n`,
@@ -32,7 +30,6 @@ func TestTestOnlyWritesDoNotSatisfyProductionWrite(t *testing.T) {
 }
 
 func TestIgnoredAndSatisfiedFieldCases(t *testing.T) {
-	t.Skip("pending implementation in next worker")
 	root := fixtureModule(t, map[string]string{
 		"public/api.go":           `package public\ntype API struct { Exported int; hidden int }\nfunc Use(a API) int { return a.Exported }\n`,
 		"internal/model/model.go": `package model\nimport ("encoding/json"; "reflect")\ntype Row struct { Name string; Count int; _ int; Empty struct{}; Embedded; ignored int }\ntype Embedded struct { Value int }\n//nolint:unwritten_prod_field\ntype Linted struct { Value int }\nfunc Read(r Row, p *Row, data []byte, v any) { _ = r.Name; _ = r.Count; _ = p.Name; _ = r.Embedded; _ = r.Value; _ = r.ignored; _ = Linted{}.Value; _ = json.Unmarshal(data, &r); _ = json.Unmarshal(data, p); _ = reflect.ValueOf(v) }\nfunc Scan(r *Row, rows interface{ Scan(...any) error }) { _ = rows.Scan(&r.Name) }\nfunc Composite() Row { return Row{ "x", 1, 0, struct{}{}, Embedded{}, 0 } }\nfunc (r *Row) Set() { r.Name = "set"; r.Count++; r.ignored = 1 }\n`,
@@ -44,7 +41,6 @@ func TestIgnoredAndSatisfiedFieldCases(t *testing.T) {
 }
 
 func TestTaggedStructDecoderEscapeSuppressesFindings(t *testing.T) {
-	t.Skip("pending implementation in next worker")
 	root := fixtureModule(t, map[string]string{
 		"internal/model/decode.go": `package model\nimport ("encoding/json"; "reflect")\ntype Tagged struct { Value int ` + "`json:\"value\"`" + ` }\nfunc Decode(data []byte, v any, x *Tagged) { _ = x.Value; _ = json.Unmarshal(data, x); _ = reflect.ValueOf(x); _ = v }\n`,
 	})
@@ -55,7 +51,6 @@ func TestTaggedStructDecoderEscapeSuppressesFindings(t *testing.T) {
 }
 
 func TestExcludePackagePath(t *testing.T) {
-	t.Skip("pending implementation in next worker")
 	root := fixtureModule(t, map[string]string{
 		"internal/model/model.go": `package model\ntype Record struct { name int }\nfunc Read(r Record) int { return r.name }\n`,
 	})

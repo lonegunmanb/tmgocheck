@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,13 +17,17 @@ func main() {
 }
 
 // RunCLI runs the command without exiting the process. It returns 0 for a clean
-// module, 1 when findings are reported, and 2 for command usage errors.
+// module or help request, 1 when findings are reported or the module cannot be
+// checked, and 2 for command usage errors.
 func RunCLI(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tmgocheck-whole", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var excludes stringList
-	fs.Var(&excludes, "exclude", "package path to exclude (repeatable)")
+	fs.Var(&excludes, "exclude", "package path, module-relative path ('.', './...'), or glob to exclude (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() > 1 {
