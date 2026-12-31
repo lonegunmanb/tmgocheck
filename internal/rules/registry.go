@@ -15,6 +15,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_param_double_unescape"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/json_time_omitempty"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/layerdag"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/locked_method_without_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/maprangehash"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/no_ctx_call_under_lock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/nondeterministic_map_first"
@@ -75,6 +76,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		http_param_double_unescape.Analyzer,
 		json_time_omitempty.Analyzer,
 		layerdag.NewAnalyzer(config.LayerDAG),
+		locked_method_without_lock.Analyzer,
 		maprangehash.Analyzer,
 		no_ctx_call_under_lock.Analyzer,
 		nondeterministic_map_first.Analyzer,

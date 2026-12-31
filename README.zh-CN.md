@@ -36,6 +36,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `http_param_double_unescape` | 标记对已完成百分号解码的 HTTP/URL 值（`chi.URLParam`、`(*http.Request).PathValue`、`(*url.URL).Path`、`url.Values.Get`）直接或经局部变量/`strings.TrimSpace` 传入 `url.PathUnescape` 或 `url.QueryUnescape` 的重复解码调用；忽略原始来源（`RawPath`、`EscapedPath`、`RequestURI`）、`*_test.go` 和生成文件 | 稳定 |
 | `json_time_omitempty` | 标记 `json` 标签使用 `omitempty` 且未使用 `omitzero` 的非指针 `time.Time` 结构体字段；`omitempty` 不会省略零值时间戳，而是仍将其输出到 JSON 中，建议改用 `*time.Time` 或 `omitzero` | 稳定 |
 | `layerdag` | 校验配置的有序包层级，标记低层包向高层包的上行导入和同步调用，并支持异步/outbox 豁免模式 | 稳定 |
+| `locked_method_without_lock` | 标记非 `*Locked` 函数调用带有 `sync.Mutex`/`sync.RWMutex` 字段类型的 `*Locked` 接收者辅助方法，但调用方未持有匹配的接收者锁；识别 `Lock`/`RLock`/`TryLock`、显式及延迟解锁、嵌入锁和常量分支，并跳过 `init()` 以及接收者在逃逸前的 `New*` 构造器内调用 | 稳定 |
 | `maprangehash` | 标记在 `range` 遍历 map 时向共享 `hash.Hash` 写入（直接 `Write`、`io.WriteString`、`io.Copy*` 或 `fmt.Fprint*`）的代码，避免因 map 迭代顺序不确定而混合条目；应先排序 map 键或为每个条目创建新的 hash | 稳定 |
 | `no_ctx_call_under_lock` | 标记持有 `sync.Mutex`/`sync.RWMutex` 临界区时调用首个参数为 `context.Context` 的接口方法或外部函数；豁免纯 context 辅助函数、日志/遥测调用、`*_test.go` 和生成文件 | 稳定 |
 | `nondeterministic_map_first` | 标记 map 的 `range` 循环在首轮返回或跳出以选中任意条目，或在条件分支中选择由 key/value 派生的结果但缺少确定性决胜规则；允许成员判断、单元素保护、切片收集和可交换聚合 | 稳定 |
