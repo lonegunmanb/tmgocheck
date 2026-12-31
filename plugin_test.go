@@ -548,6 +548,32 @@ func TestPluginExposesTestTempdirUnclosedResource(t *testing.T) {
 	}
 }
 
+func TestPluginExposesTestUnixSocketTempdir(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "test_unix_socket_tempdir" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "test_unix_socket_tempdir", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive", "negative", "nontest")
+	}
+	if !found {
+		t.Fatal("plugin did not expose test_unix_socket_tempdir analyzer")
+	}
+}
+
 func TestPluginExposesTestSetenvTmpdirPortable(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

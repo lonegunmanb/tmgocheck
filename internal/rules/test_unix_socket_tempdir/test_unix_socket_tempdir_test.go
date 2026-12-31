@@ -11,8 +11,6 @@ import (
 
 func TestAnalyzer(t *testing.T) {
 	testdata := analysistest.TestData()
-	// The analyzer is added to the registry by the implementation worker.
-	t.Skip("pending implementation in next worker")
 
 	analyzers, err := rules.Analyzers()
 	if err != nil {
