@@ -29,6 +29,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `defercancelctx` | 禁止延迟执行的清理、中止、回滚和释放调用复用可取消的 `context.Context`，应改用 `context.WithoutCancel(...)` 或后台上下文 | 稳定 |
 | `deferunlock` | 标记同一函数体中对同一把锁同时使用无条件 `defer` 解锁和显式解锁的代码，避免 `sync.Mutex`/`sync.RWMutex` 重复 `Unlock`/`RUnlock` 触发 panic | 稳定 |
 | `dtoomitempty` | 禁止在 API 响应 DTO 的切片和 map 字段的 `json` 结构体标签中使用 `omitempty` 选项，避免空集合从 JSON 响应中消失 | 稳定 |
+| `file_url_windows_drive` | 标记通过字符串拼接或 `fmt` 格式化把可能为 Windows 盘符路径（`C:\...`）的文件系统路径拼成 `file://` URL、从而产生错误的 `file://C:/...` URL 的代码；忽略显式 `file:///` 前缀、以 `/` 开头的字面量或 `strings.HasPrefix(..., "/")` 保护、安全的常量，以及 `Path` 在盘符前已以 `/` 开头的 `url.URL` 值 | 稳定 |
 | `grpc_server_stream_send_concurrent` | 标记在 goroutine 闭包或回调函数字面量中对 gRPC `ServerStream` 实现调用 `Send`/`SendMsg`、且所在闭包未持有 `sync.Mutex`/`sync.RWMutex` `Lock()` 的代码；忽略直接顺序发送、已加锁发送、非 `ServerStream` 接收者、`*_test.go` 和生成文件 | 稳定 |
 | `http_json_decode_trailing` | 标记 `http.ResponseWriter`/`*http.Request` 处理函数中的 `json.NewDecoder(...).Decode(...)` 调用未通过后续 `io.EOF` 检查或 `dec.More()` 验证尾随 JSON；豁免流式 NDJSON 循环、已验证的解码辅助函数、`*_test.go` 和生成文件 | 稳定 |
 | `http_json_decode_unknown_fields` | 标记对 HTTP 请求体（`(*http.Request).Body` 及其派生的 reader）调用 `json.NewDecoder(...).Decode(...)` 前未在同一解码器上调用 `DisallowUnknownFields()` 的代码；忽略非请求体 reader 的解码、解码到未赋值的 `any`、`map[string]any` 或 `json.RawMessage` 等开放式目标的情况、`*_test.go` 和生成文件；刻意保持宽松行为的旧接口可用 `//nolint:tmgocheck` 显式豁免 | 稳定 |
@@ -49,6 +50,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `test_no_unconditional_line1_skip` | 标记首个实质语句（跳过开头的 `t.Parallel()` 与 `t.Helper()` 调用后）无条件调用 `t.Skip`、`t.Skipf` 或 `t.SkipNow` 的 `Test*` 函数和 `t.Run` 子测试闭包；允许环境条件跳过以及准备后带 `PENDING_IMPL` 的跳过 | 稳定 |
 | `test_setenv_tmpdir_portable` | 标记跨平台 `*_test.go` 文件中通过 `t.Setenv`、`b.Setenv`、`f.Setenv`、`testing.TB.Setenv` 或 `os.Setenv` 设置 `TMPDIR`、但同一函数或函数字面量作用域内未同时设置 `TMP` 与 `TEMP` 的代码；Windows 的 `os.TempDir()` 读取 `TMP`/`TEMP` 并忽略 `TMPDIR`；忽略生成文件以及仅限 Unix 的构建标签或操作系统文件名后缀文件 | 稳定 |
 | `test_tempdir_unclosed_resource` | 标记 `*_test.go` 文件中基于 `t.TempDir()`（或其派生路径）打开、且类型具有 `Close()` 或 `Close() error` 方法却未通过 `defer`、`t.Cleanup` 或直接调用关闭、未返回给调用方、也未移交给已关闭/已返回父对象的资源 | 稳定 |
+| `test_unix_socket_tempdir` | 标记 `*_test.go` 文件中 Unix 域套接字监听调用（网络为 `unix`、`unixgram` 或 `unixpacket` 的 `net.Listen`，以及 `net.ListenUnix`）的地址直接通过 `filepath.Join`、`path.Join`、字符串拼接或 `fmt.Sprintf`（包括可变参数路径切片），或经由局部变量派生自 `t.TempDir()`、`b.TempDir()` 或 `testing.TB.TempDir()` 的代码，并跟踪静态可达分支、循环、局部闭包和 UnixAddr 别名；`t.TempDir()` 会包含测试名称（或其前缀）并可能超过 104/108 字节的 `sun_path` 限制，建议使用通过 `t.Cleanup` 清理的短 `os.MkdirTemp("", "sock-*")` 目录；忽略 TCP/UDP 网络、`os.MkdirTemp`、非临时路径、自定义 `TempDir` 方法、生成文件及非测试文件 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
 | `unbounded_make_cap` | 标记 `make([]T, len[, cap])` 调用中长度或容量来自未做上界限制的函数参数或参数字段，可能触发不受控内存分配 | 稳定 |

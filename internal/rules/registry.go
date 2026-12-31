@@ -8,6 +8,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/defercancelctx"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/deferunlock"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/dtoomitempty"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/file_url_windows_drive"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/grpc_server_stream_send_concurrent"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_trailing"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/http_json_decode_unknown_fields"
@@ -28,6 +29,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_no_unconditional_line1_skip"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_setenv_tmpdir_portable"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tempdir_unclosed_resource"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_unix_socket_tempdir"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
@@ -66,6 +68,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		defercancelctx.Analyzer,
 		deferunlock.Analyzer,
 		dtoomitempty.Analyzer,
+		file_url_windows_drive.Analyzer,
 		grpc_server_stream_send_concurrent.Analyzer,
 		http_json_decode_trailing.Analyzer,
 		http_json_decode_unknown_fields.Analyzer,
@@ -86,6 +89,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		test_no_unconditional_line1_skip.Analyzer,
 		test_setenv_tmpdir_portable.Analyzer,
 		test_tempdir_unclosed_resource.Analyzer,
+		test_unix_socket_tempdir.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,

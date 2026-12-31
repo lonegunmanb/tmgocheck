@@ -12,6 +12,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -31,10 +32,14 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	maxSafeAllocation = int64(1) << 20
-	maxLoopIterations = 64
-	maxLabelPasses    = 16
-	maxCopyDepth      = 8
+	maxSafeAllocation         = int64(1) << 20
+	maxLoopIterations         = 64
+	maxWidenedLoopIterations  = 256
+	maxLabelPasses            = 16
+	maxCopyDepth              = 8
+	maxObjectVersions         = 4
+	maxClosureEntriesPerEntry = 512
+	maxClosureCacheEntries    = 4096
 
 	negInf = math.MinInt64
 	posInf = math.MaxInt64
@@ -72,6 +77,11 @@ type flowState struct {
 	fields map[string]value
 	ptrs   map[types.Object]map[string]bool
 	facts  map[string]value
+	alloc  map[string]*allocSiteState
+}
+
+type allocSiteState struct {
+	next int
 }
 
 type flowResult struct {
@@ -143,22 +153,26 @@ type labelInfo struct {
 }
 
 type checker struct {
-	pass          *analysis.Pass
-	reported      map[token.Pos]bool
-	keyRoots      map[string]types.Object
-	factDeps      map[string]map[string]bool
-	closures      map[types.Object]*closureInfo
-	closureList   []*closureInfo
-	closureActive map[*ast.FuncLit]bool
-	labels        map[string]*labelInfo
-	labelChanged  bool
-	targetStack   []string
-	loopTargets   []string
-	labelTargets  map[string]string
-	pendingLabel  string
-	defers        []deferredCall
-	returnStates  []*flowState
-	rootCounter   int
+	pass            *analysis.Pass
+	reported        map[token.Pos]bool
+	keyRoots        map[string]types.Object
+	factDeps        map[string]map[string]bool
+	closures        map[types.Object]*closureInfo
+	closureList     []*closureInfo
+	closureActive   map[*ast.FuncLit]bool
+	closureCache    map[string]*flowState
+	coarseCache     map[string]*flowState
+	closureFree     map[*ast.FuncLit]map[types.Object]bool
+	closureFreeBusy map[*ast.FuncLit]bool
+	closureEntries  int
+	labels          map[string]*labelInfo
+	labelChanged    bool
+	targetStack     []string
+	loopTargets     []string
+	labelTargets    map[string]string
+	pendingLabel    string
+	defers          []deferredCall
+	returnStates    []*flowState
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -167,12 +181,16 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	c := &checker{
-		pass:          pass,
-		reported:      make(map[token.Pos]bool),
-		keyRoots:      make(map[string]types.Object),
-		factDeps:      make(map[string]map[string]bool),
-		closures:      make(map[types.Object]*closureInfo),
-		closureActive: make(map[*ast.FuncLit]bool),
+		pass:            pass,
+		reported:        make(map[token.Pos]bool),
+		keyRoots:        make(map[string]types.Object),
+		factDeps:        make(map[string]map[string]bool),
+		closures:        make(map[types.Object]*closureInfo),
+		closureActive:   make(map[*ast.FuncLit]bool),
+		closureCache:    make(map[string]*flowState),
+		coarseCache:     make(map[string]*flowState),
+		closureFree:     make(map[*ast.FuncLit]map[types.Object]bool),
+		closureFreeBusy: make(map[*ast.FuncLit]bool),
 	}
 	insp.Preorder([]ast.Node{(*ast.File)(nil)}, func(node ast.Node) {
 		file, ok := node.(*ast.File)
@@ -201,16 +219,26 @@ func (c *checker) checkFile(file *ast.File) {
 			c.checkFuncDecl(typed)
 		case *ast.GenDecl:
 			if typed != nil && typed.Tok == token.VAR {
-				st := newFlowState()
-				params := map[types.Object]bool{}
-				for _, spec := range typed.Specs {
-					if vs, ok := spec.(*ast.ValueSpec); ok && vs != nil {
-						c.walkExprList(vs.Values, st, params)
-					}
-				}
+				c.checkVarDecl(typed)
 			}
 		}
 	}
+}
+
+func (c *checker) checkVarDecl(decl *ast.GenDecl) {
+	if decl == nil {
+		return
+	}
+	c.withEntryContext(func() {
+		st := newFlowState()
+		params := map[types.Object]bool{}
+		for _, spec := range decl.Specs {
+			if vs, ok := spec.(*ast.ValueSpec); ok && vs != nil {
+				c.walkExprList(vs.Values, st, params)
+			}
+		}
+		c.analyzePendingClosures(st, params)
+	})
 }
 
 func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
@@ -224,8 +252,37 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 		c.addFieldList(decl.Type.Params, params, initial)
 	}
 
+	c.withEntryContext(func() {
+		var final flowResult
+		for pass := 0; pass < maxLabelPasses; pass++ {
+			c.labelChanged = false
+			c.defers = nil
+			c.returnStates = nil
+			st := initial.clone()
+			final = c.walkBlock(decl.Body.List, st, params)
+			if !c.labelChanged {
+				break
+			}
+		}
+		finalState := final.state
+		if finalState == nil {
+			finalState = initial.clone()
+		}
+		c.analyzePendingClosures(finalState, params)
+	})
+}
+
+func (c *checker) withEntryContext(fn func()) {
+	if fn == nil {
+		return
+	}
 	oldClosures := c.closures
 	oldClosureList := c.closureList
+	oldClosureCache := c.closureCache
+	oldCoarseCache := c.coarseCache
+	oldClosureFree := c.closureFree
+	oldClosureFreeBusy := c.closureFreeBusy
+	oldClosureEntries := c.closureEntries
 	oldLabels := c.labels
 	oldChanged := c.labelChanged
 	oldTargetStack := c.targetStack
@@ -234,8 +291,30 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	oldPendingLabel := c.pendingLabel
 	oldDefers := c.defers
 	oldReturnStates := c.returnStates
+	defer func() {
+		c.closures = oldClosures
+		c.closureList = oldClosureList
+		c.closureCache = oldClosureCache
+		c.coarseCache = oldCoarseCache
+		c.closureFree = oldClosureFree
+		c.closureFreeBusy = oldClosureFreeBusy
+		c.closureEntries = oldClosureEntries
+		c.labels = oldLabels
+		c.labelChanged = oldChanged
+		c.targetStack = oldTargetStack
+		c.loopTargets = oldLoopTargets
+		c.labelTargets = oldLabelTargets
+		c.pendingLabel = oldPendingLabel
+		c.defers = oldDefers
+		c.returnStates = oldReturnStates
+	}()
 	c.closures = make(map[types.Object]*closureInfo)
 	c.closureList = nil
+	c.closureCache = make(map[string]*flowState)
+	c.coarseCache = make(map[string]*flowState)
+	c.closureFree = make(map[*ast.FuncLit]map[types.Object]bool)
+	c.closureFreeBusy = make(map[*ast.FuncLit]bool)
+	c.closureEntries = 0
 	c.labels = make(map[string]*labelInfo)
 	c.labelChanged = false
 	c.targetStack = nil
@@ -244,43 +323,24 @@ func (c *checker) checkFuncDecl(decl *ast.FuncDecl) {
 	c.pendingLabel = ""
 	c.defers = nil
 	c.returnStates = nil
+	fn()
+}
 
-	var final flowResult
-	for pass := 0; pass < maxLabelPasses; pass++ {
-		c.labelChanged = false
-		c.defers = nil
-		c.returnStates = nil
-		st := initial.clone()
-		final = c.walkBlock(decl.Body.List, st, params)
-		if !c.labelChanged {
-			break
-		}
-	}
-	finalState := final.state
-	if finalState == nil {
-		finalState = initial.clone()
-	}
+func (c *checker) analyzePendingClosures(finalState *flowState, params map[types.Object]bool) {
+	seen := make(map[*ast.FuncLit]bool)
 	for _, info := range c.closureList {
-		if info != nil && info.lit != nil && !info.called {
-			c.analyzeClosure(info.lit, finalState.clone(), params, nil, false)
+		if info == nil || info.lit == nil || info.called || seen[info.lit] {
+			continue
 		}
+		seen[info.lit] = true
+		c.analyzeClosure(info.lit, finalState.clone(), params, nil, false)
 	}
 	for _, def := range c.defers {
-		if def.lit != nil {
+		if def.lit != nil && !seen[def.lit] {
+			seen[def.lit] = true
 			c.analyzeClosure(def.lit, finalState.clone(), params, def.args, false)
 		}
 	}
-
-	c.closures = oldClosures
-	c.closureList = oldClosureList
-	c.labels = oldLabels
-	c.labelChanged = oldChanged
-	c.targetStack = oldTargetStack
-	c.loopTargets = oldLoopTargets
-	c.labelTargets = oldLabelTargets
-	c.pendingLabel = oldPendingLabel
-	c.defers = oldDefers
-	c.returnStates = oldReturnStates
 }
 
 func (c *checker) addFieldList(list *ast.FieldList, params map[types.Object]bool, st *flowState) {
@@ -382,7 +442,37 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 	c.closureActive[lit] = true
 	defer delete(c.closureActive, lit)
 
-	child := caller.clone()
+	coarse := c.closureEntries >= maxClosureEntriesPerEntry
+	effectiveCaller := caller
+	effectiveArgs := argValues
+	var cacheKey string
+	var coarseKey string
+	if coarse {
+		effectiveCaller = c.overApproximateState(caller)
+		effectiveArgs = widenArgs(argValues)
+		coarseKey = c.coarseClosureKey(lit, effectiveArgs)
+		if c.coarseCache != nil {
+			if cached, ok := c.coarseCache[coarseKey]; ok && cached != nil {
+				if mergeBack {
+					c.mergeClosureEffects(caller, cached.clone(), callerParams)
+				}
+				return
+			}
+		}
+	} else {
+		cacheKey = c.closureStateKey(lit, effectiveCaller, callerParams, argValues)
+		if c.closureCache != nil {
+			if cached, ok := c.closureCache[cacheKey]; ok && cached != nil {
+				if mergeBack {
+					c.mergeClosureEffects(caller, cached.clone(), callerParams)
+				}
+				return
+			}
+		}
+	}
+	c.closureEntries++
+
+	child := effectiveCaller.clone()
 	childParams := cloneParams(callerParams)
 	paramIdx := 0
 	if lit.Type != nil && lit.Type.Params != nil {
@@ -403,8 +493,8 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 					if obj != nil {
 						childParams[obj] = true
 						val := c.paramInitialValue(obj.Type())
-						if paramIdx < len(argValues) {
-							val = argValues[paramIdx]
+						if paramIdx < len(effectiveArgs) {
+							val = effectiveArgs[paramIdx]
 						}
 						child.vars[obj] = val
 					}
@@ -448,6 +538,13 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 	if mergedExit == nil {
 		mergedExit = child.clone()
 	}
+	if coarse {
+		if c.coarseCache != nil && len(c.coarseCache) < maxClosureCacheEntries {
+			c.coarseCache[coarseKey] = mergedExit.clone()
+		}
+	} else if c.closureCache != nil && len(c.closureCache) < maxClosureCacheEntries {
+		c.closureCache[cacheKey] = mergedExit.clone()
+	}
 	childDefers := c.defers
 	c.returnStates = oldReturns
 	c.defers = oldDefers
@@ -464,51 +561,397 @@ func (c *checker) analyzeClosure(lit *ast.FuncLit, caller *flowState, callerPara
 	c.pendingLabel = oldPendingLabel
 
 	if mergeBack {
-		captured := make(map[types.Object]bool)
-		for obj := range caller.vars {
-			captured[obj] = true
+		c.mergeClosureEffects(caller, mergedExit, callerParams)
+	}
+}
+
+func (c *checker) mergeClosureEffects(caller, mergedExit *flowState, callerParams map[types.Object]bool) {
+	if caller == nil || mergedExit == nil {
+		return
+	}
+	captured := make(map[types.Object]bool)
+	for obj := range caller.vars {
+		captured[obj] = true
+	}
+	for obj := range callerParams {
+		captured[obj] = true
+	}
+
+	c.invalidateClosureFactEffects(caller, mergedExit, captured)
+
+	for obj := range captured {
+		if val, ok := mergedExit.vars[obj]; ok {
+			caller.vars[obj] = val
 		}
-		for obj := range callerParams {
-			captured[obj] = true
+	}
+	for key := range caller.fields {
+		if root := c.keyRoots[key]; root != nil && captured[root] {
+			delete(caller.fields, key)
 		}
-		for obj := range captured {
-			if val, ok := mergedExit.vars[obj]; ok {
-				caller.vars[obj] = val
+	}
+	for key, val := range mergedExit.fields {
+		if root := c.keyRoots[key]; root != nil && captured[root] {
+			caller.fields[key] = val
+		}
+	}
+	for obj := range caller.ptrs {
+		if captured[obj] {
+			delete(caller.ptrs, obj)
+		}
+	}
+	for obj, targets := range mergedExit.ptrs {
+		if captured[obj] {
+			caller.ptrs[obj] = clonePtrTargets(targets)
+		}
+	}
+	if caller.alloc == nil {
+		caller.alloc = make(map[string]*allocSiteState)
+	}
+	for base, site := range mergedExit.alloc {
+		root := c.keyRoots[base]
+		if root == nil || !captured[root] || site == nil {
+			continue
+		}
+		caller.alloc[base] = &allocSiteState{next: site.next}
+	}
+}
+
+func (c *checker) invalidateClosureFactEffects(caller, mergedExit *flowState, captured map[types.Object]bool) {
+	if caller == nil || mergedExit == nil {
+		return
+	}
+	for obj := range captured {
+		va, oka := caller.vars[obj]
+		vb, okb := mergedExit.vars[obj]
+		if oka != okb || (oka && !valuesEqual(va, vb)) {
+			c.invalidateFactsKey(caller, varKey(obj))
+		}
+	}
+	seenFields := make(map[string]bool, len(caller.fields)+len(mergedExit.fields))
+	for key := range caller.fields {
+		seenFields[key] = true
+	}
+	for key := range mergedExit.fields {
+		seenFields[key] = true
+	}
+	for key := range seenFields {
+		va, oka := caller.fields[key]
+		vb, okb := mergedExit.fields[key]
+		if oka != okb || (oka && !valuesEqual(va, vb)) {
+			c.invalidateFactsKey(caller, key)
+		}
+	}
+	seenPtrs := make(map[types.Object]bool)
+	for obj := range caller.ptrs {
+		if captured[obj] {
+			seenPtrs[obj] = true
+		}
+	}
+	for obj := range mergedExit.ptrs {
+		if captured[obj] {
+			seenPtrs[obj] = true
+		}
+	}
+	for obj := range seenPtrs {
+		ta, oka := caller.ptrs[obj]
+		tb, okb := mergedExit.ptrs[obj]
+		if oka != okb || !ptrTargetsEqual(ta, tb) {
+			c.invalidateFactsKey(caller, varKey(obj))
+			for target := range ta {
+				c.invalidateFactsKey(caller, target)
 			}
-		}
-		for key := range caller.fields {
-			if root := c.keyRoots[key]; root != nil && captured[root] {
-				delete(caller.fields, key)
-			}
-		}
-		for key, val := range mergedExit.fields {
-			if root := c.keyRoots[key]; root != nil && captured[root] {
-				caller.fields[key] = val
-			}
-		}
-		for obj := range caller.ptrs {
-			if captured[obj] {
-				delete(caller.ptrs, obj)
-			}
-		}
-		for obj, targets := range mergedExit.ptrs {
-			if captured[obj] {
-				caller.ptrs[obj] = clonePtrTargets(targets)
-			}
-		}
-		for obj := range captured {
-			prefix := varKey(obj)
-			for factKey := range caller.facts {
-				deps := c.factDeps[factKey]
-				for dep := range deps {
-					if strings.HasPrefix(dep, prefix) {
-						delete(caller.facts, factKey)
-						break
-					}
-				}
+			for target := range tb {
+				c.invalidateFactsKey(caller, target)
 			}
 		}
 	}
+	seenSites := make(map[string]bool)
+	for base := range caller.alloc {
+		seenSites[base] = true
+	}
+	for base := range mergedExit.alloc {
+		seenSites[base] = true
+	}
+	for base := range seenSites {
+		root := c.keyRoots[base]
+		if root != nil && !captured[root] {
+			continue
+		}
+		sa, oka := caller.alloc[base]
+		sb, okb := mergedExit.alloc[base]
+		if oka != okb || (oka && sa != nil && sb != nil && sa.next != sb.next) {
+			c.invalidateFactsKey(caller, base)
+			for i := 0; i < maxObjectVersions; i++ {
+				c.invalidateFactsKey(caller, fmt.Sprintf("%s#%d", base, i))
+			}
+			c.invalidateFactsKey(caller, base+"#old")
+		}
+	}
+}
+
+func (c *checker) overApproximateState(st *flowState) *flowState {
+	out := st.clone()
+	for obj, v := range out.vars {
+		out.vars[obj] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	for key, v := range out.fields {
+		out.fields[key] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	out.facts = make(map[string]value)
+	return out
+}
+
+func (c *checker) closureFreeVars(lit *ast.FuncLit) map[types.Object]bool {
+	if lit == nil {
+		return nil
+	}
+	if c.closureFree == nil {
+		c.closureFree = make(map[*ast.FuncLit]map[types.Object]bool)
+	}
+	if vars, ok := c.closureFree[lit]; ok {
+		return vars
+	}
+	if c.closureFreeBusy == nil {
+		c.closureFreeBusy = make(map[*ast.FuncLit]bool)
+	}
+	if c.closureFreeBusy[lit] {
+		return nil
+	}
+	c.closureFreeBusy[lit] = true
+	defer delete(c.closureFreeBusy, lit)
+
+	vars := make(map[types.Object]bool)
+	if lit.Body != nil {
+		ast.Inspect(lit.Body, func(node ast.Node) bool {
+			switch typed := node.(type) {
+			case *ast.Ident:
+				obj := c.objectForIdent(typed)
+				if obj == nil {
+					return true
+				}
+				if v, ok := obj.(*types.Var); ok && v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) {
+					vars[v] = true
+				}
+				if info, ok := c.closures[obj]; ok && info != nil && info.lit != nil && info.lit != lit {
+					for free := range c.closureFreeVars(info.lit) {
+						vars[free] = true
+					}
+				}
+			case *ast.FuncLit:
+				if typed != lit {
+					for free := range c.closureFreeVars(typed) {
+						vars[free] = true
+					}
+					return false
+				}
+			}
+			return true
+		})
+	}
+	c.closureFree[lit] = vars
+	return vars
+}
+
+func (c *checker) closureStateKey(lit *ast.FuncLit, st *flowState, params map[types.Object]bool, args []value) string {
+	free := c.closureFreeVars(lit)
+	var b strings.Builder
+	fmt.Fprintf(&b, "lit=%p|", lit)
+	b.WriteString("args=")
+	for _, v := range args {
+		appendValueSignature(&b, v)
+		b.WriteByte(',')
+	}
+	b.WriteString("|params=")
+	paramIDs := make([]string, 0, len(params))
+	for obj, ok := range params {
+		if ok && obj != nil && free[obj] {
+			paramIDs = append(paramIDs, objectSignatureID(obj))
+		}
+	}
+	sort.Strings(paramIDs)
+	for _, id := range paramIDs {
+		b.WriteString(id)
+		b.WriteByte(',')
+	}
+	b.WriteString("|closures=")
+	closureIDs := make([]string, 0, len(c.closures))
+	for obj, info := range c.closures {
+		if obj == nil || info == nil || info.lit == nil {
+			continue
+		}
+		closureIDs = append(closureIDs, fmt.Sprintf("%p=%p", obj, info.lit))
+	}
+	sort.Strings(closureIDs)
+	for _, id := range closureIDs {
+		b.WriteString(id)
+		b.WriteByte(',')
+	}
+	if st == nil {
+		return b.String()
+	}
+	type objValue struct {
+		id string
+		v  value
+	}
+	relevantTargets := make(map[string]bool)
+	for obj := range free {
+		for target := range st.ptrs[obj] {
+			relevantTargets[target] = true
+		}
+	}
+	b.WriteString("|vars=")
+	vars := make([]objValue, 0, len(st.vars))
+	for obj, v := range st.vars {
+		if obj == nil || !free[obj] {
+			continue
+		}
+		vars = append(vars, objValue{id: objectSignatureID(obj), v: v})
+	}
+	sort.Slice(vars, func(i, j int) bool { return vars[i].id < vars[j].id })
+	for _, ov := range vars {
+		b.WriteString(ov.id)
+		b.WriteByte('=')
+		appendValueSignature(&b, ov.v)
+		b.WriteByte(',')
+	}
+	b.WriteString("|fields=")
+	fieldKeys := make([]string, 0, len(st.fields))
+	for key := range st.fields {
+		if root := c.keyRoots[key]; root != nil && free[root] {
+			fieldKeys = append(fieldKeys, key)
+			continue
+		}
+		for target := range relevantTargets {
+			if keyHasPrefix(key, target) {
+				fieldKeys = append(fieldKeys, key)
+				break
+			}
+		}
+	}
+	sort.Strings(fieldKeys)
+	for _, key := range fieldKeys {
+		b.WriteString(key)
+		b.WriteByte('=')
+		appendValueSignature(&b, st.fields[key])
+		b.WriteByte(',')
+	}
+	b.WriteString("|ptrs=")
+	ptrObjs := make([]types.Object, 0, len(st.ptrs))
+	for obj := range st.ptrs {
+		if obj != nil && free[obj] {
+			ptrObjs = append(ptrObjs, obj)
+		}
+	}
+	sort.Slice(ptrObjs, func(i, j int) bool {
+		return objectSignatureID(ptrObjs[i]) < objectSignatureID(ptrObjs[j])
+	})
+	for _, obj := range ptrObjs {
+		targets := st.ptrs[obj]
+		targetList := make([]string, 0, len(targets))
+		for target := range targets {
+			targetList = append(targetList, target)
+		}
+		sort.Strings(targetList)
+		b.WriteString(objectSignatureID(obj))
+		b.WriteByte(':')
+		for _, target := range targetList {
+			b.WriteString(target)
+			b.WriteByte(',')
+		}
+		b.WriteByte(';')
+	}
+	b.WriteString("|facts=")
+	factKeys := make([]string, 0, len(st.facts))
+	for key := range st.facts {
+		relevant := false
+		for dep := range c.factDeps[key] {
+			if root := c.keyRoots[dep]; root != nil && free[root] {
+				relevant = true
+				break
+			}
+			for obj := range free {
+				if keyHasPrefix(dep, varKey(obj)) {
+					relevant = true
+					break
+				}
+			}
+			if relevant {
+				break
+			}
+			for target := range relevantTargets {
+				if keyHasPrefix(dep, target) {
+					relevant = true
+					break
+				}
+			}
+			if relevant {
+				break
+			}
+		}
+		if relevant {
+			factKeys = append(factKeys, key)
+		}
+	}
+	sort.Strings(factKeys)
+	for _, key := range factKeys {
+		b.WriteString(key)
+		b.WriteByte('=')
+		appendValueSignature(&b, st.facts[key])
+		b.WriteByte(',')
+	}
+	b.WriteString("|alloc=")
+	allocBases := make([]string, 0, len(st.alloc))
+	for base := range st.alloc {
+		if root := c.keyRoots[base]; root != nil && free[root] {
+			allocBases = append(allocBases, base)
+		}
+	}
+	sort.Strings(allocBases)
+	for _, base := range allocBases {
+		next := 0
+		if site := st.alloc[base]; site != nil {
+			next = site.next
+		}
+		fmt.Fprintf(&b, "%s:%d,", base, next)
+	}
+	return b.String()
+}
+
+func (c *checker) coarseClosureKey(lit *ast.FuncLit, args []value) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "lit=%p|args=", lit)
+	for _, v := range args {
+		appendValueSignature(&b, v)
+		b.WriteByte(',')
+	}
+	return b.String()
+}
+
+func widenArgs(args []value) []value {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]value, len(args))
+	for i, v := range args {
+		out[i] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	return out
+}
+
+func objectSignatureID(obj types.Object) string {
+	if obj == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("%p", obj)
+}
+
+func appendValueSignature(b *strings.Builder, v value) {
+	if v.tainted {
+		b.WriteByte('t')
+	} else {
+		b.WriteByte('u')
+	}
+	fmt.Fprintf(b, ":%d:%d", v.lo, v.hi)
 }
 
 func newFlowState() *flowState {
@@ -517,6 +960,7 @@ func newFlowState() *flowState {
 		fields: make(map[string]value),
 		ptrs:   make(map[types.Object]map[string]bool),
 		facts:  make(map[string]value),
+		alloc:  make(map[string]*allocSiteState),
 	}
 }
 
@@ -584,6 +1028,12 @@ func (st *flowState) clone() *flowState {
 	for key, v := range st.facts {
 		out.facts[key] = v
 	}
+	for base, site := range st.alloc {
+		if site == nil {
+			continue
+		}
+		out.alloc[base] = &allocSiteState{next: site.next}
+	}
 	return out
 }
 
@@ -636,6 +1086,25 @@ func (c *checker) joinStates(a, b *flowState, params map[types.Object]bool) *flo
 	for key, va := range a.facts {
 		if vb, ok := b.facts[key]; ok {
 			out.facts[key] = joinValue(va, vb)
+		}
+	}
+	for base, sa := range a.alloc {
+		if sb, ok := b.alloc[base]; ok {
+			next := sa.next
+			if sb != nil && (sa == nil || sb.next > next) {
+				next = sb.next
+			}
+			out.alloc[base] = &allocSiteState{next: next}
+		} else if sa != nil {
+			out.alloc[base] = &allocSiteState{next: sa.next}
+		}
+	}
+	for base, sb := range b.alloc {
+		if _, ok := a.alloc[base]; ok {
+			continue
+		}
+		if sb != nil {
+			out.alloc[base] = &allocSiteState{next: sb.next}
 		}
 	}
 	return out
@@ -712,7 +1181,8 @@ func statesEqual(a, b *flowState) bool {
 		return a == b
 	}
 	if len(a.vars) != len(b.vars) || len(a.fields) != len(b.fields) ||
-		len(a.ptrs) != len(b.ptrs) || len(a.facts) != len(b.facts) {
+		len(a.ptrs) != len(b.ptrs) || len(a.facts) != len(b.facts) ||
+		len(a.alloc) != len(b.alloc) {
 		return false
 	}
 	for obj, va := range a.vars {
@@ -736,6 +1206,11 @@ func statesEqual(a, b *flowState) bool {
 	for key, va := range a.facts {
 		vb, ok := b.facts[key]
 		if !ok || !valuesEqual(va, vb) {
+			return false
+		}
+	}
+	for base := range a.alloc {
+		if _, ok := b.alloc[base]; !ok {
 			return false
 		}
 	}
@@ -891,31 +1366,107 @@ func (c *checker) invalidateFactsKey(st *flowState, changed string) {
 }
 
 func depMatchesChange(dep, changed string) bool {
-	if dep == changed {
+	return keyHasPrefix(dep, changed)
+}
+
+func keyHasPrefix(key, prefix string) bool {
+	if key == prefix {
 		return true
 	}
-	return strings.HasPrefix(dep, changed+".") ||
-		strings.HasPrefix(dep, changed+"[") ||
-		strings.HasPrefix(dep, changed+":")
+	return strings.HasPrefix(key, prefix+".") ||
+		strings.HasPrefix(key, prefix+"[") ||
+		strings.HasPrefix(key, prefix+":")
 }
 
 func (c *checker) resetFieldsPrefix(st *flowState, prefix string, root types.Object) {
 	if st == nil {
 		return
 	}
+	var removed []string
 	for key := range st.fields {
-		if key == prefix || strings.HasPrefix(key, prefix+".") || strings.HasPrefix(key, prefix+"[") {
+		if keyHasPrefix(key, prefix) {
 			delete(st.fields, key)
+			removed = append(removed, key)
 		}
 	}
+	for _, key := range removed {
+		c.invalidateFactsKey(st, key)
+	}
+	c.invalidateFactsKey(st, prefix)
 	c.registerKey(prefix, root)
 }
 
-func (c *checker) newObjectKey(obj types.Object) string {
-	c.rootCounter++
-	key := fmt.Sprintf("new:%d:%p", c.rootCounter, obj)
-	c.registerKey(key, obj)
-	return key
+func (c *checker) allocateObjectKey(st *flowState, obj types.Object, site token.Pos) string {
+	base := fmt.Sprintf("new:%p:%d", obj, site)
+	c.registerKey(base, obj)
+	if st.alloc == nil {
+		st.alloc = make(map[string]*allocSiteState)
+	}
+	siteState := st.alloc[base]
+	if siteState == nil {
+		siteState = &allocSiteState{}
+		st.alloc[base] = siteState
+	}
+	if siteState.next < 0 || siteState.next >= maxObjectVersions {
+		siteState.next = 0
+	}
+	slot := fmt.Sprintf("%s#%d", base, siteState.next)
+	siteState.next = (siteState.next + 1) % maxObjectVersions
+	c.registerKey(slot, obj)
+	c.evictObjectSlotIfAliased(st, slot, base+"#old", obj)
+	c.invalidateFactsKey(st, slot)
+	return slot
+}
+
+func (c *checker) evictObjectSlotIfAliased(st *flowState, slot, summary string, root types.Object) {
+	aliased := false
+	for _, targets := range st.ptrs {
+		if targets[slot] {
+			aliased = true
+			break
+		}
+	}
+	if !aliased {
+		var removed []string
+		for key := range st.fields {
+			if keyHasPrefix(key, slot) {
+				delete(st.fields, key)
+				removed = append(removed, key)
+			}
+		}
+		for _, key := range removed {
+			c.invalidateFactsKey(st, key)
+		}
+		c.invalidateFactsKey(st, slot)
+		return
+	}
+	c.registerKey(summary, root)
+	for _, targets := range st.ptrs {
+		if targets[slot] {
+			delete(targets, slot)
+			targets[summary] = true
+		}
+	}
+	var moved []string
+	for key := range st.fields {
+		if keyHasPrefix(key, slot) {
+			moved = append(moved, key)
+		}
+	}
+	for _, key := range moved {
+		val := st.fields[key]
+		delete(st.fields, key)
+		newKey := summary + strings.TrimPrefix(key, slot)
+		c.registerKey(newKey, root)
+		if existing, ok := st.fields[newKey]; ok {
+			st.fields[newKey] = joinValue(existing, val)
+		} else {
+			st.fields[newKey] = val
+		}
+		c.invalidateFactsKey(st, key)
+	}
+	c.invalidateFactsKey(st, slot)
+	c.invalidateFactsKey(st, summary)
 }
 
 func (c *checker) ptrTargetKey(obj types.Object, st *flowState) (string, types.Object, bool) {
@@ -1511,11 +2062,12 @@ func (c *checker) walkCompositeElements(lit *ast.CompositeLit, st *flowState, pa
 func (c *checker) assignPointerVar(obj *types.Var, rhs ast.Expr, st *flowState, params map[types.Object]bool) {
 	rhs = unwrapParens(rhs)
 	if lit, ok := compositeExpr(rhs); ok {
-		newKey := c.newObjectKey(obj)
+		newKey := c.allocateObjectKey(st, obj, lit.Pos())
 		c.resetFieldsPrefix(st, newKey, obj)
 		st.ptrs[obj] = map[string]bool{newKey: true}
 		st.vars[obj] = value{}
 		c.invalidateFactsKey(st, varKey(obj))
+		c.invalidateFactsKey(st, newKey)
 		c.initCompositeLiteral(newKey, obj, lit, st, params)
 		return
 	}
@@ -2311,7 +2863,7 @@ func (c *checker) walkFor(stmt *ast.ForStmt, st *flowState, params map[types.Obj
 	header := st.clone()
 	var ownBreak *flowState
 	var propBreaks, conts map[string]*flowState
-	for iter := 0; iter < maxLoopIterations; iter++ {
+	runPass := func() *flowState {
 		condSt := header.clone()
 		c.walkExpr(stmt.Cond, condSt, params)
 		var trueSt *flowState
@@ -2324,15 +2876,31 @@ func (c *checker) walkFor(stmt *ast.ForStmt, st *flowState, params map[types.Obj
 		ownBreak = c.joinOptional(ownBreak, breakState, params)
 		propBreaks = c.mergeEdgeMap(propBreaks, otherBreaks, params)
 		conts = c.mergeEdgeMap(conts, otherConts, params)
-		newHeader := header.clone()
-		if back != nil {
-			newHeader = c.joinStates(header, back, params)
-		}
+		return back
+	}
+	converged := false
+	for iter := 0; iter < maxLoopIterations; iter++ {
+		back := runPass()
+		newHeader := c.loopHeaderJoin(header, back, params, iter)
 		if statesEqual(newHeader, header) {
 			header = newHeader
+			converged = true
 			break
 		}
 		header = newHeader
+	}
+	if !converged {
+		header = widenStateFully(header)
+		for extra := 0; extra < maxWidenedLoopIterations; extra++ {
+			back := runPass()
+			newHeader := c.loopHeaderJoin(header, back, params, 1)
+			newHeader = widenStateFully(newHeader)
+			if statesEqual(newHeader, header) {
+				header = newHeader
+				break
+			}
+			header = newHeader
+		}
 	}
 	var falseSt *flowState
 	if stmt.Cond != nil {
@@ -2394,7 +2962,7 @@ func (c *checker) walkRange(stmt *ast.RangeStmt, st *flowState, params map[types
 	header := st.clone()
 	var ownBreak *flowState
 	var propBreaks, conts map[string]*flowState
-	for iter := 0; iter < maxLoopIterations; iter++ {
+	runPass := func() *flowState {
 		iterSt := header.clone()
 		c.assignValueToTarget(stmt.Key, keyVal, iterSt, params)
 		c.assignValueToTarget(stmt.Value, valVal, iterSt, params)
@@ -2402,21 +2970,97 @@ func (c *checker) walkRange(stmt *ast.RangeStmt, st *flowState, params map[types
 		ownBreak = c.joinOptional(ownBreak, breakState, params)
 		propBreaks = c.mergeEdgeMap(propBreaks, otherBreaks, params)
 		conts = c.mergeEdgeMap(conts, otherConts, params)
-		newHeader := header.clone()
-		if back != nil {
-			newHeader = c.joinStates(header, back, params)
-		}
+		return back
+	}
+	converged := false
+	for iter := 0; iter < maxLoopIterations; iter++ {
+		back := runPass()
+		newHeader := c.loopHeaderJoin(header, back, params, iter)
 		if statesEqual(newHeader, header) {
 			header = newHeader
+			converged = true
 			break
 		}
 		header = newHeader
+	}
+	if !converged {
+		header = widenStateFully(header)
+		for extra := 0; extra < maxWidenedLoopIterations; extra++ {
+			back := runPass()
+			newHeader := c.loopHeaderJoin(header, back, params, 1)
+			newHeader = widenStateFully(newHeader)
+			if statesEqual(newHeader, header) {
+				header = newHeader
+				break
+			}
+			header = newHeader
+		}
 	}
 	after := header
 	if ownBreak != nil {
 		after = c.joinOptional(after, ownBreak, params)
 	}
 	return flowResult{state: after, breaks: propBreaks, conts: conts}
+}
+
+func (c *checker) loopHeaderJoin(header, back *flowState, params map[types.Object]bool, iter int) *flowState {
+	if back == nil {
+		return header.clone()
+	}
+	joined := c.joinStates(header, back, params)
+	if iter >= 1 {
+		joined = widenFlowState(header, joined)
+	}
+	return joined
+}
+
+func widenValue(old, joined value) value {
+	if joined.hi > old.hi {
+		joined.hi = posInf
+	}
+	if joined.lo < old.lo {
+		joined.lo = negInf
+	}
+	return joined
+}
+
+func widenFlowState(old, joined *flowState) *flowState {
+	if old == nil || joined == nil {
+		return joined
+	}
+	for obj, v := range joined.vars {
+		if ov, ok := old.vars[obj]; ok {
+			joined.vars[obj] = widenValue(ov, v)
+		}
+	}
+	for key, v := range joined.fields {
+		if ov, ok := old.fields[key]; ok {
+			joined.fields[key] = widenValue(ov, v)
+		}
+	}
+	for key, v := range joined.facts {
+		if ov, ok := old.facts[key]; ok {
+			joined.facts[key] = widenValue(ov, v)
+		}
+	}
+	return joined
+}
+
+func widenStateFully(st *flowState) *flowState {
+	if st == nil {
+		return nil
+	}
+	out := st.clone()
+	for obj, v := range out.vars {
+		out.vars[obj] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	for key, v := range out.fields {
+		out.fields[key] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	for key, v := range out.facts {
+		out.facts[key] = value{tainted: v.tainted, lo: negInf, hi: posInf}
+	}
+	return out
 }
 
 func (c *checker) walkRangeBody(body *ast.BlockStmt, start *flowState, params map[types.Object]bool, target string) (back, ownBreak *flowState, otherBreaks, otherConts map[string]*flowState) {

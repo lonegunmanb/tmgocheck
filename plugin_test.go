@@ -548,6 +548,32 @@ func TestPluginExposesTestTempdirUnclosedResource(t *testing.T) {
 	}
 }
 
+func TestPluginExposesTestUnixSocketTempdir(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "test_unix_socket_tempdir" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "test_unix_socket_tempdir", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive", "negative", "nontest")
+	}
+	if !found {
+		t.Fatal("plugin did not expose test_unix_socket_tempdir analyzer")
+	}
+}
+
 func TestPluginExposesTestSetenvTmpdirPortable(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {
@@ -623,5 +649,42 @@ func TestPluginExposesTestExecEnvWindowsBase(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("plugin did not expose test_exec_env_windows_base analyzer")
+	}
+}
+
+func TestPluginExposesFileURLWindowsDrive(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "file_url_windows_drive" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "file_url_windows_drive", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(
+			t,
+			testdata,
+			analyzer,
+			"positive",
+			"negative",
+			"generated",
+			"dedup",
+			"pkgfact/provider",
+			"pkgfact/consumer",
+			"pkginit",
+		)
+	}
+	if !found {
+		t.Fatal("plugin did not expose file_url_windows_drive analyzer")
 	}
 }
