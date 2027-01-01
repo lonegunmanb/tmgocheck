@@ -57,6 +57,7 @@ update both inventories.
 | `test_tautology_assert` | Flags testify `assert`/`require` equality, identity, and boolean assertions in `*_test.go` files that compare identical compile-time constants or the same identifier, or assert compile-time constant `true`/`false`; ignores table-driven `want`/`got` comparisons, function calls, differing selectors or indices, non-testify packages, generated files, and non-test files | Stable |
 | `test_tempdir_unclosed_resource` | Flags resources with a `Close()` or `Close() error` method opened under `t.TempDir()` (or derived paths) in `*_test.go` files that are not closed via `defer`, `t.Cleanup`, or direct call, returned to the caller, or handed off to a closed/returned parent | Stable |
 | `test_unix_socket_tempdir` | Flags Unix domain socket listeners (`net.Listen` with `unix`, `unixgram`, or `unixpacket`, and `net.ListenUnix`) in `*_test.go` files whose address is derived from `t.TempDir()`, `b.TempDir()`, or `testing.TB.TempDir()` directly via `filepath.Join`, `path.Join`, concatenation, or `fmt.Sprintf` (including variadic path slices), or via a local variable, following statically reachable branches, loops, local closures, and UnixAddr aliases; `t.TempDir()` incorporates the test name (or a prefix of it) and can exceed the 104/108-byte `sun_path` limit, so recommends a short `os.MkdirTemp("", "sock-*")` directory cleaned up with `t.Cleanup`; ignores TCP/UDP networks, `os.MkdirTemp`, non-temp paths, custom `TempDir` methods, generated files, and non-test files | Stable |
+| `test_windows_slash_assert` | Flags `*_test.go` string assertions (`assert.Contains`, `require.Contains`, `strings.Contains`, `strings.HasPrefix`, `strings.HasSuffix`, and `*Assertions` method forms) that compare an unnormalized `filepath.Join(...)` or `t.TempDir()` path against slash-normalized output or a forward-slash literal in either operand position, plus equality assertions comparing such a path with slash-normalized output or a forward-slash literal; suggests `filepath.ToSlash(...)`; ignores paths already wrapped in `filepath.ToSlash(...)`/`filepath.Clean(...)`, OS-native path comparisons, plain error strings, single-segment literals without `/`, generated or non-test files, and `!windows`/Unix-only build-constrained files | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp`; its legacy `go build -o` suffix check is disabled in the default registry because `test_build_windows_exe` owns that diagnostic, but remains available when the analyzer is constructed standalone | Stable |
 | `testreinvoke` | Flags references inside function bodies that invoke or pass a package-level `func TestXxx(*testing.T)` test function from the same package (direct calls, `t.Run` callbacks, or table-driven function values), advising extraction into an unexported helper instead | Stable |
 | `unbounded_make_cap` | Flags `make([]T, len[, cap])` calls whose length or capacity is derived from an unclamped function parameter or parameter struct field, which can trigger unbounded allocations | Stable |
@@ -153,6 +154,31 @@ such as `assert.Equal(t, "x", "x")` and `*assert.Assertions` /
 `*require.Assertions` method calls such as `a.Equal("x", "x")` are checked.
 Table-driven `want`/`got` comparisons, function calls, differing selectors or
 indices, non-testify packages, generated files, and non-test files are ignored.
+
+## test_windows_slash_assert
+
+`test_windows_slash_assert` flags cross-platform `*_test.go` assertions that
+compare a path built with `filepath.Join(...)` or `t.TempDir()` without
+`filepath.ToSlash(...)` against slash-normalized output or a forward-slash
+literal. On Linux `filepath.Join` already uses `/`, so these assertions pass in
+CI but fail on Windows where the path contains `\`. The rule checks
+`assert.Contains`, `require.Contains`, `strings.Contains`, `strings.HasPrefix`,
+`strings.HasSuffix`, and `*assert.Assertions`/`*require.Assertions` method
+forms, as well as equality assertions such as
+`assert.Equal(t, "dir/file.go", filepath.Join("dir", "file.go"))` and
+`assert.Equal(t, filepath.ToSlash(expected), filepath.Join("dir", "file.go"))`.
+Strings explicitly normalized with `filepath.ToSlash(...)`, `path.Join(...)`,
+URL/JSON output, formatting, or slash-normalization helpers are recognized on
+either side of string-matching assertions and on equality assertions.
+Paths already wrapped in `filepath.ToSlash(...)` or `filepath.Clean(...)`,
+OS-native path comparisons, plain error strings without normalization evidence,
+single-segment literals without `/`, generated files, non-test files, and
+`!windows`/Unix-only build-constrained files are ignored. Wrap the path with
+`filepath.ToSlash(...)` before asserting:
+
+```go
+assert.Contains(t, filepath.ToSlash(out), filepath.Join(dir, "x"))
+```
 
 ## Whole-module checker: `tmgocheck-whole`
 

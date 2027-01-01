@@ -33,6 +33,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tautology_assert"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tempdir_unclosed_resource"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_unix_socket_tempdir"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_windows_slash_assert"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testreinvoke"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/unbounded_make_cap"
@@ -96,6 +97,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		test_tautology_assert.Analyzer,
 		test_tempdir_unclosed_resource.Analyzer,
 		test_unix_socket_tempdir.Analyzer,
+		test_windows_slash_assert.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),
 		testreinvoke.Analyzer,
 		unbounded_make_cap.Analyzer,

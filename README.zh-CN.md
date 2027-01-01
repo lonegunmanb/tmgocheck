@@ -54,6 +54,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `test_tautology_assert` | 标记 `*_test.go` 文件中比较相同编译期常量或同一标识符的 testify `assert`/`require` 相等性与同一性断言，以及断言编译期常量 `true`/`false` 的布尔断言；忽略表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件 | 稳定 |
 | `test_tempdir_unclosed_resource` | 标记 `*_test.go` 文件中基于 `t.TempDir()`（或其派生路径）打开、且类型具有 `Close()` 或 `Close() error` 方法却未通过 `defer`、`t.Cleanup` 或直接调用关闭、未返回给调用方、也未移交给已关闭/已返回父对象的资源 | 稳定 |
 | `test_unix_socket_tempdir` | 标记 `*_test.go` 文件中 Unix 域套接字监听调用（网络为 `unix`、`unixgram` 或 `unixpacket` 的 `net.Listen`，以及 `net.ListenUnix`）的地址直接通过 `filepath.Join`、`path.Join`、字符串拼接或 `fmt.Sprintf`（包括可变参数路径切片），或经由局部变量派生自 `t.TempDir()`、`b.TempDir()` 或 `testing.TB.TempDir()` 的代码，并跟踪静态可达分支、循环、局部闭包和 UnixAddr 别名；`t.TempDir()` 会包含测试名称（或其前缀）并可能超过 104/108 字节的 `sun_path` 限制，建议使用通过 `t.Cleanup` 清理的短 `os.MkdirTemp("", "sock-*")` 目录；忽略 TCP/UDP 网络、`os.MkdirTemp`、非临时路径、自定义 `TempDir` 方法、生成文件及非测试文件 | 稳定 |
+| `test_windows_slash_assert` | 标记 `*_test.go` 字符串断言（`assert.Contains`、`require.Contains`、`strings.Contains`、`strings.HasPrefix`、`strings.HasSuffix` 及 `*Assertions` 方法形式）在任一操作数位置将未经 `filepath.ToSlash(...)` 处理的 `filepath.Join(...)` 或 `t.TempDir()` 路径与斜杠规范化输出或含 `/` 字面量比较，以及将此类路径与斜杠规范化输出或含 `/` 字面量比较的相等断言；建议使用 `filepath.ToSlash(...)`；忽略已由 `filepath.ToSlash(...)`/`filepath.Clean(...)` 包裹的路径、操作系统原生路径比较、普通错误字符串、不含 `/` 的单段字面量、生成文件和非测试文件，以及 `!windows`/仅限 Unix 构建约束的文件 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
 | `testreinvoke` | 标记函数体内调用或传递同包包级 `func TestXxx(*testing.T)` 测试函数（直接调用、`t.Run` 回调或表驱动函数值等）的代码，建议将共享测试逻辑提取为未导出辅助函数 | 稳定 |
 | `unbounded_make_cap` | 标记 `make([]T, len[, cap])` 调用中长度或容量来自未做上界限制的函数参数或参数字段，可能触发不受控内存分配 | 稳定 |
@@ -127,6 +128,27 @@ linters:
 ## test_tautology_assert
 
 `test_tautology_assert` 标记 `*_test.go` 文件中无法验证有意义行为的 testify `assert`/`require` 断言：相等性与同一性辅助函数（`Equal`、`EqualValues`、`Exactly`、`Same`、`NotEqual`、`NotEqualValues`、`NotSame`）比较相同的编译期常量或完全相同的局部/包级标识符，以及 `True`/`False` 断言与辅助函数名匹配的编译期常量。既检查 `assert.Equal(t, "x", "x")` 这类包级函数调用，也检查 `a.Equal("x", "x")` 这类 `*assert.Assertions`/`*require.Assertions` 方法调用。表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件均会被忽略。
+
+## test_windows_slash_assert
+
+`test_windows_slash_assert` 标记跨平台 `*_test.go` 中将未经
+`filepath.ToSlash(...)` 处理的 `filepath.Join(...)` 或 `t.TempDir()` 路径与
+斜杠规范化输出或含 `/` 字面量比较的断言。在 Linux 上 `filepath.Join` 已使用
+`/`，因此这些断言会在 CI 中通过，但在 Windows 上因路径包含 `\` 而失败。该规则检查
+`assert.Contains`、`require.Contains`、`strings.Contains`、`strings.HasPrefix`、
+`strings.HasSuffix` 及 `*assert.Assertions`/`*require.Assertions` 方法形式，也检查
+`assert.Equal(t, "dir/file.go", filepath.Join("dir", "file.go"))` 和
+`assert.Equal(t, filepath.ToSlash(expected), filepath.Join("dir", "file.go"))`
+这类相等断言。规则可识别通过 `filepath.ToSlash(...)`、`path.Join(...)`、URL/JSON
+输出、格式化或斜杠规范化辅助函数显式规范化的字符串，并在字符串断言的任一操作数
+位置以及相等断言中检测原始路径与这类规范化输出的比较；忽略已由 `filepath.ToSlash(...)` 或
+`filepath.Clean(...)` 包裹的路径、操作系统原生路径比较、没有规范化证据的普通错误
+字符串、不含 `/` 的单段字面量、生成文件、非测试文件，以及 `!windows`/仅限 Unix
+构建约束的文件。断言前请使用 `filepath.ToSlash(...)` 包裹路径：
+
+```go
+assert.Contains(t, filepath.ToSlash(out), filepath.Join(dir, "x"))
+```
 
 ## 仓库结构
 
