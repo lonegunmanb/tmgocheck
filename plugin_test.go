@@ -600,6 +600,23 @@ func TestPluginExposesTestSetenvTmpdirPortable(t *testing.T) {
 	}
 }
 
+func TestPluginExposesTestTautologyAssert(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	for _, analyzer := range analyzers {
+		if analyzer.Name == "test_tautology_assert" {
+			return
+		}
+	}
+	t.Fatal("plugin did not expose test_tautology_assert analyzer")
+}
+
 func TestPluginExposesReadonlyFileMode(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

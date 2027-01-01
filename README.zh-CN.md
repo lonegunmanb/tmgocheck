@@ -51,6 +51,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `test_no_long_sleep` | 标记 `*_test.go` 文件中编译期常量时长不小于 250ms 的 `time.Sleep` 调用（可通过 `threshold` 参数或插件设置配置），建议改用同步机制或轮询而非长时间休眠 | 稳定 |
 | `test_no_unconditional_line1_skip` | 标记首个实质语句（跳过开头的 `t.Parallel()` 与 `t.Helper()` 调用后）无条件调用 `t.Skip`、`t.Skipf` 或 `t.SkipNow` 的 `Test*` 函数和 `t.Run` 子测试闭包；允许环境条件跳过以及准备后带 `PENDING_IMPL` 的跳过 | 稳定 |
 | `test_setenv_tmpdir_portable` | 标记跨平台 `*_test.go` 文件中通过 `t.Setenv`、`b.Setenv`、`f.Setenv`、`testing.TB.Setenv` 或 `os.Setenv` 设置 `TMPDIR`、但同一函数或函数字面量作用域内未同时设置 `TMP` 与 `TEMP` 的代码；Windows 的 `os.TempDir()` 读取 `TMP`/`TEMP` 并忽略 `TMPDIR`；忽略生成文件以及仅限 Unix 的构建标签或操作系统文件名后缀文件 | 稳定 |
+| `test_tautology_assert` | 标记 `*_test.go` 文件中比较相同编译期常量或同一标识符的 testify `assert`/`require` 相等性与同一性断言，以及断言编译期常量 `true`/`false` 的布尔断言；忽略表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件 | 稳定 |
 | `test_tempdir_unclosed_resource` | 标记 `*_test.go` 文件中基于 `t.TempDir()`（或其派生路径）打开、且类型具有 `Close()` 或 `Close() error` 方法却未通过 `defer`、`t.Cleanup` 或直接调用关闭、未返回给调用方、也未移交给已关闭/已返回父对象的资源 | 稳定 |
 | `test_unix_socket_tempdir` | 标记 `*_test.go` 文件中 Unix 域套接字监听调用（网络为 `unix`、`unixgram` 或 `unixpacket` 的 `net.Listen`，以及 `net.ListenUnix`）的地址直接通过 `filepath.Join`、`path.Join`、字符串拼接或 `fmt.Sprintf`（包括可变参数路径切片），或经由局部变量派生自 `t.TempDir()`、`b.TempDir()` 或 `testing.TB.TempDir()` 的代码，并跟踪静态可达分支、循环、局部闭包和 UnixAddr 别名；`t.TempDir()` 会包含测试名称（或其前缀）并可能超过 104/108 字节的 `sun_path` 限制，建议使用通过 `t.Cleanup` 清理的短 `os.MkdirTemp("", "sock-*")` 目录；忽略 TCP/UDP 网络、`os.MkdirTemp`、非临时路径、自定义 `TempDir` 方法、生成文件及非测试文件 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
@@ -122,6 +123,10 @@ linters:
 ## test_bruteforce_goroutine_loop
 
 `test_bruteforce_goroutine_loop` 标记 `*_test.go` 文件中 `Test*` 函数（以及其中的闭包/局部函数）内含 `go` 语句、且可静态确定的编译期常量迭代次数不小于 20 的 `for` 循环；在可识别时，迭代次数由循环初始值、比较运算符和常量步长计算得出。例如 `for i := 0; i < 100; i++`（100 次）、`for i := 0; i <= 19; i++` 和 `for i := 10; i < 30; i++`（20 次）、`for range 50` 或 `const N = 64; for i := 0; i < N; i++`。暴力轮询式竞态循环依赖时序，容易使测试不稳定。应改用确定性同步：`close(start)` 屏障加上 channel 或 hook 会合，或使用 `testing/synctest` 运行 2–4 个 goroutine、1–5 轮。真正的压力测试应放入 `Benchmark*` 函数；`Benchmark*`、`Fuzz*`、`Example*` 以及非测试文件均不受该规则检查。
+
+## test_tautology_assert
+
+`test_tautology_assert` 标记 `*_test.go` 文件中无法验证有意义行为的 testify `assert`/`require` 断言：相等性与同一性辅助函数（`Equal`、`EqualValues`、`Exactly`、`Same`、`NotEqual`、`NotEqualValues`、`NotSame`）比较相同的编译期常量或完全相同的局部/包级标识符，以及 `True`/`False` 断言与辅助函数名匹配的编译期常量。既检查 `assert.Equal(t, "x", "x")` 这类包级函数调用，也检查 `a.Equal("x", "x")` 这类 `*assert.Assertions`/`*require.Assertions` 方法调用。表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件均会被忽略。
 
 ## 仓库结构
 

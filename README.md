@@ -54,6 +54,7 @@ update both inventories.
 | `test_no_long_sleep` | Flags `time.Sleep` calls in `*_test.go` files whose compile-time constant duration is at least 250ms (configurable via the `threshold` flag or plugin settings), encouraging synchronization or polling instead of long sleeps | Stable |
 | `test_no_unconditional_line1_skip` | Flags `Test*` functions and `t.Run` subtest closures whose first substantive statement (after leading `t.Parallel()` and `t.Helper()` calls) unconditionally calls `t.Skip`, `t.Skipf`, or `t.SkipNow`; environment-gated skips and post-setup `PENDING_IMPL` skips are allowed | Stable |
 | `test_setenv_tmpdir_portable` | Flags cross-platform `*_test.go` files that set `TMPDIR` via `t.Setenv`, `b.Setenv`, `f.Setenv`, `testing.TB.Setenv`, or `os.Setenv` without also setting both `TMP` and `TEMP` in the same function or function literal scope; Windows `os.TempDir()` reads `TMP`/`TEMP` and ignores `TMPDIR`; ignores generated files and Unix-only build-tagged or OS-suffixed files | Stable |
+| `test_tautology_assert` | Flags testify `assert`/`require` equality, identity, and boolean assertions in `*_test.go` files that compare identical compile-time constants or the same identifier, or assert compile-time constant `true`/`false`; ignores table-driven `want`/`got` comparisons, function calls, differing selectors or indices, non-testify packages, generated files, and non-test files | Stable |
 | `test_tempdir_unclosed_resource` | Flags resources with a `Close()` or `Close() error` method opened under `t.TempDir()` (or derived paths) in `*_test.go` files that are not closed via `defer`, `t.Cleanup`, or direct call, returned to the caller, or handed off to a closed/returned parent | Stable |
 | `test_unix_socket_tempdir` | Flags Unix domain socket listeners (`net.Listen` with `unix`, `unixgram`, or `unixpacket`, and `net.ListenUnix`) in `*_test.go` files whose address is derived from `t.TempDir()`, `b.TempDir()`, or `testing.TB.TempDir()` directly via `filepath.Join`, `path.Join`, concatenation, or `fmt.Sprintf` (including variadic path slices), or via a local variable, following statically reachable branches, loops, local closures, and UnixAddr aliases; `t.TempDir()` incorporates the test name (or a prefix of it) and can exceed the 104/108-byte `sun_path` limit, so recommends a short `os.MkdirTemp("", "sock-*")` directory cleaned up with `t.Cleanup`; ignores TCP/UDP networks, `os.MkdirTemp`, non-temp paths, custom `TempDir` methods, generated files, and non-test files | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp`; its legacy `go build -o` suffix check is disabled in the default registry because `test_build_windows_exe` owns that diagnostic, but remains available when the analyzer is constructed standalone | Stable |
@@ -139,6 +140,19 @@ and make tests flaky. Prefer deterministic synchronization: a `close(start)`
 barrier plus channel or hook rendezvous, or `testing/synctest` with 2–4
 goroutines for 1–5 rounds. Keep genuine stress tests in `Benchmark*` functions,
 which are exempt along with `Fuzz*`, `Example*`, and non-test files.
+
+## test_tautology_assert
+
+`test_tautology_assert` flags testify `assert` and `require` assertions in
+`*_test.go` files that cannot exercise meaningful behavior: the equality and
+identity helpers (`Equal`, `EqualValues`, `Exactly`, `Same`, `NotEqual`,
+`NotEqualValues`, and `NotSame`) comparing identical compile-time constants or
+the exact same local/package identifier, and `True`/`False` asserting a
+compile-time constant that matches the helper name. Both package-level calls
+such as `assert.Equal(t, "x", "x")` and `*assert.Assertions` /
+`*require.Assertions` method calls such as `a.Equal("x", "x")` are checked.
+Table-driven `want`/`got` comparisons, function calls, differing selectors or
+indices, non-testify packages, generated files, and non-test files are ignored.
 
 ## Whole-module checker: `tmgocheck-whole`
 
