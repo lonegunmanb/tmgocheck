@@ -1,0 +1,3 @@
+package negative
+
+func Stub() {}

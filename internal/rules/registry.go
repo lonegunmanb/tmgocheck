@@ -32,6 +32,7 @@ import (
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_setenv_tmpdir_portable"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tautology_assert"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_tempdir_unclosed_resource"
+	"github.com/lonegunmanb/tmgocheck/internal/rules/test_unix_perm_assert_unconditional"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_unix_socket_tempdir"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/test_windows_slash_assert"
 	"github.com/lonegunmanb/tmgocheck/internal/rules/testportability"
@@ -96,6 +97,7 @@ func AnalyzersWithConfig(config Config) ([]*analysis.Analyzer, error) {
 		test_setenv_tmpdir_portable.Analyzer,
 		test_tautology_assert.Analyzer,
 		test_tempdir_unclosed_resource.Analyzer,
+		test_unix_perm_assert_unconditional.Analyzer,
 		test_unix_socket_tempdir.Analyzer,
 		test_windows_slash_assert.Analyzer,
 		testportability.NewAnalyzer(testportability.Config{DisableGoBuildCheck: true}),

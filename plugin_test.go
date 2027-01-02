@@ -574,6 +574,32 @@ func TestPluginExposesTestTempdirUnclosedResource(t *testing.T) {
 	}
 }
 
+func TestPluginExposesTestUnixPermAssertUnconditional(t *testing.T) {
+	linter, err := New(nil)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	analyzers, err := linter.BuildAnalyzers()
+	if err != nil {
+		t.Fatalf("build analyzers: %v", err)
+	}
+	found := false
+	for _, analyzer := range analyzers {
+		if analyzer.Name != "test_unix_perm_assert_unconditional" {
+			continue
+		}
+		found = true
+		testdata, err := filepath.Abs(filepath.Join("internal", "rules", "test_unix_perm_assert_unconditional", "testdata"))
+		if err != nil {
+			t.Fatalf("resolve testdata path: %v", err)
+		}
+		analysistest.Run(t, testdata, analyzer, "positive", "negative", "generated", "nontest")
+	}
+	if !found {
+		t.Fatal("plugin did not expose test_unix_perm_assert_unconditional analyzer")
+	}
+}
+
 func TestPluginExposesTestUnixSocketTempdir(t *testing.T) {
 	linter, err := New(nil)
 	if err != nil {

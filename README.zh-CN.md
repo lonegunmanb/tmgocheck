@@ -53,6 +53,7 @@ golangci-lint [模块插件](https://golangci-lint.run/docs/plugins/module-plugi
 | `test_setenv_tmpdir_portable` | 标记跨平台 `*_test.go` 文件中通过 `t.Setenv`、`b.Setenv`、`f.Setenv`、`testing.TB.Setenv` 或 `os.Setenv` 设置 `TMPDIR`、但同一函数或函数字面量作用域内未同时设置 `TMP` 与 `TEMP` 的代码；Windows 的 `os.TempDir()` 读取 `TMP`/`TEMP` 并忽略 `TMPDIR`；忽略生成文件以及仅限 Unix 的构建标签或操作系统文件名后缀文件 | 稳定 |
 | `test_tautology_assert` | 标记 `*_test.go` 文件中比较相同编译期常量或同一标识符的 testify `assert`/`require` 相等性与同一性断言，以及断言编译期常量 `true`/`false` 的布尔断言；忽略表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件 | 稳定 |
 | `test_tempdir_unclosed_resource` | 标记 `*_test.go` 文件中基于 `t.TempDir()`（或其派生路径）打开、且类型具有 `Close()` 或 `Close() error` 方法却未通过 `defer`、`t.Cleanup` 或直接调用关闭、未返回给调用方、也未移交给已关闭/已返回父对象的资源 | 稳定 |
+| `test_unix_perm_assert_unconditional` | 标记跨平台 `*_test.go` 中的比较（`==`、`!=`）以及 testify 断言（`assert.Equal`、`require.Equal`、`assert.EqualValues`、`require.EqualValues`、`assert.NotEqual`、`require.NotEqual` 及 `*Assertions` 方法）将 `fs.FileMode.Perm()` 或权限掩码模式（`mode & 0o777` / `os.ModePerm`）与细粒度 POSIX 权限常量（如 `0o600`、`0o640`、`0o700`、`0o750`、`0o755`）比较；Windows 仅能观察到只读 `0o444` 和可写 `0o666`，因此未通过 `runtime.GOOS` 或仅限 Unix 构建约束保护的断言会在 Windows 上失败；忽略 Windows 可观察模式（`0`、`0o444`、`0o666`、`0o777`）、`runtime.GOOS` 保护、生成文件、非测试文件，以及仅限 Unix 的构建标签或 `*_unix_test.go`/`*_linux_test.go`/`*_darwin_test.go` 文件 | 稳定 |
 | `test_unix_socket_tempdir` | 标记 `*_test.go` 文件中 Unix 域套接字监听调用（网络为 `unix`、`unixgram` 或 `unixpacket` 的 `net.Listen`，以及 `net.ListenUnix`）的地址直接通过 `filepath.Join`、`path.Join`、字符串拼接或 `fmt.Sprintf`（包括可变参数路径切片），或经由局部变量派生自 `t.TempDir()`、`b.TempDir()` 或 `testing.TB.TempDir()` 的代码，并跟踪静态可达分支、循环、局部闭包和 UnixAddr 别名；`t.TempDir()` 会包含测试名称（或其前缀）并可能超过 104/108 字节的 `sun_path` 限制，建议使用通过 `t.Cleanup` 清理的短 `os.MkdirTemp("", "sock-*")` 目录；忽略 TCP/UDP 网络、`os.MkdirTemp`、非临时路径、自定义 `TempDir` 方法、生成文件及非测试文件 | 稳定 |
 | `test_windows_slash_assert` | 标记 `*_test.go` 字符串断言（`assert.Contains`、`require.Contains`、`strings.Contains`、`strings.HasPrefix`、`strings.HasSuffix` 及 `*Assertions` 方法形式）在任一操作数位置将未经 `filepath.ToSlash(...)` 处理的 `filepath.Join(...)` 或 `t.TempDir()` 路径与斜杠规范化输出或含 `/` 字面量比较，以及将此类路径与斜杠规范化输出或含 `/` 字面量比较的相等断言；建议使用 `filepath.ToSlash(...)`；忽略已由 `filepath.ToSlash(...)`/`filepath.Clean(...)` 包裹的路径、操作系统原生路径比较、普通错误字符串、不含 `/` 的单段字面量、生成文件和非测试文件，以及 `!windows`/仅限 Unix 构建约束的文件 | 稳定 |
 | `testportability` | 标记测试中向 `os.MkdirTemp` 传入源码树相对目录；其旧版 `go build -o` 后缀检查在默认注册表中已禁用以避免与 `test_build_windows_exe` 重复，但单独构造该分析器时仍可使用 | 稳定 |
@@ -128,6 +129,40 @@ linters:
 ## test_tautology_assert
 
 `test_tautology_assert` 标记 `*_test.go` 文件中无法验证有意义行为的 testify `assert`/`require` 断言：相等性与同一性辅助函数（`Equal`、`EqualValues`、`Exactly`、`Same`、`NotEqual`、`NotEqualValues`、`NotSame`）比较相同的编译期常量或完全相同的局部/包级标识符，以及 `True`/`False` 断言与辅助函数名匹配的编译期常量。既检查 `assert.Equal(t, "x", "x")` 这类包级函数调用，也检查 `a.Equal("x", "x")` 这类 `*assert.Assertions`/`*require.Assertions` 方法调用。表驱动 `want`/`got` 比较、函数调用、不同选择器或索引、非 testify 包、生成文件和非测试文件均会被忽略。
+
+## test_unix_perm_assert_unconditional
+
+`test_unix_perm_assert_unconditional` 标记跨平台 `*_test.go` 中期望 Windows
+无法表示的细粒度 Unix 权限位的比较和 testify 断言。在 Windows 上，`os.Stat`
+对可写文件报告 `0o666`，对只读文件报告 `0o444`，因此
+`info.Mode().Perm() != 0o600` 或
+`assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())` 等断言在 Unix 上
+通过，但在 Windows 上失败。
+
+该规则检查 `==` 和 `!=` 比较，以及 `assert.Equal`、`require.Equal`、
+`assert.EqualValues`、`require.EqualValues`、`assert.NotEqual`、
+`require.NotEqual` 和对应的 `*Assertions` 方法形式。规则通过 `go/types`
+识别 `fs.FileMode.Perm()` 和权限掩码表达式（如 `info.Mode() & 0o777`、
+`info.Mode() & fs.ModePerm`、`info.Mode() & os.ModePerm`），并解析不可变的
+局部变量别名。Windows 可观察模式（`0`、`0o444`、`0o666`、`0o777`）以及包含
+类型位的非权限模式会被忽略。
+
+如果断言受 `runtime.GOOS` 检查保护，例如之前的
+`if runtime.GOOS == "windows" { t.Skip(...) }` 或 `return`、非 Windows 分支
+（`if runtime.GOOS != "windows"`、`if runtime.GOOS == "linux"`）、
+`runtime.GOOS` switch 或短路条件，则不会报告。受仅限 Unix 的构建约束
+（`//go:build !windows`、`unix`、`linux`、`darwin` 及旧式 `// +build` 形式）
+限制的文件，以及命名为 `*_unix_test.go`、`*_linux_test.go`、`*_darwin_test.go`
+的文件、生成文件和非测试文件也会被忽略。
+
+请为断言或外层测试添加保护：
+
+```go
+if runtime.GOOS == "windows" {
+    t.Skip("Windows cannot represent fine-grained POSIX permissions")
+}
+assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+```
 
 ## test_windows_slash_assert
 
