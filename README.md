@@ -56,7 +56,7 @@ update both inventories.
 | `test_setenv_tmpdir_portable` | Flags cross-platform `*_test.go` files that set `TMPDIR` via `t.Setenv`, `b.Setenv`, `f.Setenv`, `testing.TB.Setenv`, or `os.Setenv` without also setting both `TMP` and `TEMP` in the same function or function literal scope; Windows `os.TempDir()` reads `TMP`/`TEMP` and ignores `TMPDIR`; ignores generated files and Unix-only build-tagged or OS-suffixed files | Stable |
 | `test_tautology_assert` | Flags testify `assert`/`require` equality, identity, and boolean assertions in `*_test.go` files that compare identical compile-time constants or the same identifier, or assert compile-time constant `true`/`false`; ignores table-driven `want`/`got` comparisons, function calls, differing selectors or indices, non-testify packages, generated files, and non-test files | Stable |
 | `test_tempdir_unclosed_resource` | Flags resources with a `Close()` or `Close() error` method opened under `t.TempDir()` (or derived paths) in `*_test.go` files that are not closed via `defer`, `t.Cleanup`, or direct call, returned to the caller, or handed off to a closed/returned parent | Stable |
-| `test_unix_perm_assert_unconditional` | Flags cross-platform `*_test.go` comparisons (`==`, `!=`) and testify assertions (`assert.Equal`, `require.Equal`, `assert.EqualValues`, `require.EqualValues`, `assert.NotEqual`, `require.NotEqual`, and `*Assertions` methods) that compare `fs.FileMode.Perm()` or permission-masked modes (`mode & 0o777` / `os.ModePerm`) against fine-grained POSIX permission constants such as `0o600`, `0o640`, `0o700`, `0o750`, or `0o755`; Windows only observes `0o444` (read-only) and `0o666` (writable), so these assertions fail on Windows unless guarded by `runtime.GOOS` or a Unix-only build constraint; ignores Windows-observable modes (`0`, `0o444`, `0o666`, `0o777`), `runtime.GOOS` guards, generated files, non-test files, and Unix-only build-tagged or `*_unix_test.go`/`*_linux_test.go`/`*_darwin_test.go` files | Stable |
+| `test_unix_perm_assert_unconditional` | Flags cross-platform `*_test.go` comparisons (`==`, `!=`) and testify assertions (`assert.Equal`, `require.Equal`, `assert.EqualValues`, `require.EqualValues`, `assert.NotEqual`, `require.NotEqual`, and `*Assertions` methods) that compare `fs.FileMode.Perm()` or permission-masked modes (`mode & 0o777` / `os.ModePerm`), including lossless integer conversions such as `int(mode.Perm())`, against fine-grained POSIX permission constants such as `0o600`, `0o640`, `0o700`, `0o750`, or `0o755`; Windows reports `0o444` (read-only) and `0o666` (writable) files and `0o555` for read-only directories, so these assertions can fail or become vacuous on Windows unless guarded by `runtime.GOOS` (evaluated symbolically for Windows targets, including in-package constants and `runtime.GOARCH` checks) or a Unix-only build constraint; ignores Windows-observable modes (`0`, `0o444`, `0o555`, `0o666`, `0o777`), `runtime.GOOS` guards, generated files, non-test files, and Unix-only build-tagged or `*_unix_test.go`/`*_linux_test.go`/`*_darwin_test.go` files | Stable |
 | `test_unix_socket_tempdir` | Flags Unix domain socket listeners (`net.Listen` with `unix`, `unixgram`, or `unixpacket`, and `net.ListenUnix`) in `*_test.go` files whose address is derived from `t.TempDir()`, `b.TempDir()`, or `testing.TB.TempDir()` directly via `filepath.Join`, `path.Join`, concatenation, or `fmt.Sprintf` (including variadic path slices), or via a local variable, following statically reachable branches, loops, local closures, and UnixAddr aliases; `t.TempDir()` incorporates the test name (or a prefix of it) and can exceed the 104/108-byte `sun_path` limit, so recommends a short `os.MkdirTemp("", "sock-*")` directory cleaned up with `t.Cleanup`; ignores TCP/UDP networks, `os.MkdirTemp`, non-temp paths, custom `TempDir` methods, generated files, and non-test files | Stable |
 | `test_windows_slash_assert` | Flags `*_test.go` string assertions (`assert.Contains`, `require.Contains`, `strings.Contains`, `strings.HasPrefix`, `strings.HasSuffix`, and `*Assertions` method forms) that compare an unnormalized `filepath.Join(...)` or `t.TempDir()` path against slash-normalized output or a forward-slash literal in either operand position, plus equality assertions comparing such a path with slash-normalized output or a forward-slash literal; suggests `filepath.ToSlash(...)`; ignores paths already wrapped in `filepath.ToSlash(...)`/`filepath.Clean(...)`, OS-native path comparisons, plain error strings, single-segment literals without `/`, generated or non-test files, and `!windows`/Unix-only build-constrained files | Stable |
 | `testportability` | Flags tests that pass a relative source-tree directory to `os.MkdirTemp`; its legacy `go build -o` suffix check is disabled in the default registry because `test_build_windows_exe` owns that diagnostic, but remains available when the analyzer is constructed standalone | Stable |
@@ -161,10 +161,10 @@ indices, non-testify packages, generated files, and non-test files are ignored.
 `test_unix_perm_assert_unconditional` flags cross-platform `*_test.go`
 comparisons and testify assertions that expect fine-grained Unix permission
 bits that Windows cannot represent. On Windows, `os.Stat` reports writable
-files as `0o666` and read-only files as `0o444`, so assertions such as
-`info.Mode().Perm() != 0o600` or
-`assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())` pass on Unix but
-fail on Windows.
+files as `0o666`, read-only files as `0o444`, and read-only directories as
+`0o555`, so assertions such as `info.Mode().Perm() != 0o600` or
+`assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())` pass on Unix but can
+fail or become vacuous on Windows, depending on the comparison.
 
 The rule checks `==` and `!=` comparisons as well as `assert.Equal`,
 `require.Equal`, `assert.EqualValues`, `require.EqualValues`,
@@ -172,15 +172,24 @@ The rule checks `==` and `!=` comparisons as well as `assert.Equal`,
 method forms. It recognizes `fs.FileMode.Perm()` and permission masks such as
 `info.Mode() & 0o777`, `info.Mode() & fs.ModePerm`, and
 `info.Mode() & os.ModePerm` resolved through `go/types`, including immutable
-local aliases. Windows-observable modes (`0`, `0o444`, `0o666`, `0o777`) and
-non-permission modes with type bits are ignored.
+function-local aliases and lossless integer conversions such as
+`int(info.Mode().Perm())` or `uint32(info.Mode() & os.ModePerm)`. Narrowing
+conversions such as `uint8(info.Mode().Perm())` are not treated as permission
+values because they discard permission bits. Windows-observable modes (`0`,
+`0o444`, `0o555`, `0o666`, `0o777`) and non-permission modes with type bits
+are ignored.
 
 Assertions are ignored when they are guarded by a `runtime.GOOS` check, such as
 an earlier `if runtime.GOOS == "windows" { t.Skip(...) }` or `return`, a
 non-Windows branch (`if runtime.GOOS != "windows"`, `if runtime.GOOS == "linux"`),
-a `runtime.GOOS` switch, or short-circuit conditions. Files gated by Unix-only
-build constraints (`//go:build !windows`, `unix`, `linux`, `darwin`, and legacy
-`// +build` forms) or named `*_unix_test.go`, `*_linux_test.go`, or
+a `runtime.GOOS` switch, or short-circuit conditions. Guards are evaluated under
+Windows target semantics rather than host-folded values, resolving in-package
+constants such as `const onWindows = runtime.GOOS == "windows"`, tracking
+ordered switch cases, fallthrough, `break`, and `continue` paths, and treating
+`runtime.GOARCH` checks conservatively across Windows architectures so an
+architecture-specific skip does not suppress diagnostics. Files gated by
+Unix-only build constraints (`//go:build !windows`, `unix`, `linux`, `darwin`,
+and legacy `// +build` forms) or named `*_unix_test.go`, `*_linux_test.go`, or
 `*_darwin_test.go` are ignored, as are generated and non-test files.
 
 Guard the assertion or the enclosing test:

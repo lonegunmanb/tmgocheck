@@ -26,9 +26,9 @@ func TestImportAliases(t *testing.T) {
 
 	const constMode = fs.FileMode(0o644)
 	a.Equal(t, constMode, info.Mode().Perm()) // want `fine-grained Unix permission 0o644`
-	r.NotEqual(t, info.Mode().Perm(), 0o600) // want `fine-grained Unix permission 0o600`
+	r.NotEqual(t, info.Mode().Perm(), 0o600)  // want `fine-grained Unix permission 0o600`
 
 	assertions := a.New(t)
-	assertions.Equal(os.FileMode(0o700), info.Mode().Perm()) // want `fine-grained Unix permission 0o700`
+	assertions.Equal(os.FileMode(0o700), info.Mode().Perm())        // want `fine-grained Unix permission 0o700`
 	(*a.Assertions).NotEqual(assertions, 0o755, info.Mode().Perm()) // want `fine-grained Unix permission 0o755`
 }

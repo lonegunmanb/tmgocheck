@@ -1,5 +1,5 @@
 //go:build linux
-// +build windows
+// +build linux
 
 package negative
 

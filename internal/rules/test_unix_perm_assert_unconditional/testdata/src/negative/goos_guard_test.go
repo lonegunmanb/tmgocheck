@@ -23,7 +23,7 @@ func TestSkipOnWindows(t *testing.T) {
 	assert.Equal(t, 0o600, info.Mode().Perm())
 }
 
-func TestSkipHelpersOnWindows(t *testing.T) {
+func TestSkipfOnWindows(t *testing.T) {
 	info, err := os.Stat("data.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,13 @@ func TestSkipHelpersOnWindows(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 	}
+}
 
+func TestSkipNowOnWindows(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if runtime.GOOS == "windows" {
 		t.SkipNow()
 	}
@@ -52,7 +58,7 @@ func TestFatalOnWindows(t *testing.T) {
 	}
 }
 
-func TestFailNowAndFatalfOnWindows(t *testing.T) {
+func TestFailNowOnWindows(t *testing.T) {
 	info, err := os.Stat("data.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +68,13 @@ func TestFailNowAndFatalfOnWindows(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 	}
+}
 
+func TestFatalfOnWindows(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if runtime.GOOS == "windows" {
 		t.Fatalf("windows: %s", runtime.GOOS)
 	}
@@ -124,7 +136,7 @@ func TestAliasedRuntime(t *testing.T) {
 	assert.Equal(t, 0o600, info.Mode().Perm())
 }
 
-func TestLocalAliases(t *testing.T) {
+func TestLocalGoOSAlias(t *testing.T) {
 	info, err := os.Stat("data.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -136,12 +148,26 @@ func TestLocalAliases(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 	}
+}
+
+func TestLocalOnWindowsAlias(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	onWindows := runtime.GOOS == "windows"
 	if onWindows {
 		t.Skip("windows")
 	}
 	assert.Equal(t, 0o600, info.Mode().Perm())
+}
+
+func TestLocalStringAlias(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	win := "windows"
 	if runtime.GOOS == win {
@@ -257,7 +283,7 @@ func TestLoopGuardOnWindows(t *testing.T) {
 	}
 }
 
-func TestSwitchGuards(t *testing.T) {
+func TestSwitchSkipOnWindows(t *testing.T) {
 	info, err := os.Stat("data.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +295,13 @@ func TestSwitchGuards(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 	}
+}
+
+func TestSwitchLinuxCase(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	switch runtime.GOOS {
 	case "linux":
@@ -276,12 +309,26 @@ func TestSwitchGuards(t *testing.T) {
 		}
 		assert.Equal(t, 0o640, info.Mode()&0o777)
 	}
+}
+
+func TestSwitchWindowsDefault(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	switch runtime.GOOS {
 	case "windows":
 		t.Skip("windows")
 	default:
 		assert.Equal(t, 0o600, info.Mode().Perm())
+	}
+}
+
+func TestSwitchTaglessNonWindows(t *testing.T) {
+	info, err := os.Stat("data.txt")
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	switch {

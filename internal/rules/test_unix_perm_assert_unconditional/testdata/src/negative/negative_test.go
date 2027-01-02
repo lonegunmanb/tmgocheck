@@ -36,6 +36,9 @@ func TestWindowsObservableModes(t *testing.T) {
 	if info.Mode().Perm() != 0o777 {
 		t.Fatal("windows directory mode")
 	}
+	if info.Mode().Perm() != 0o555 {
+		t.Fatal("windows read-only directory mode")
+	}
 	if info.Mode().Perm() != 0 {
 		t.Fatal("zero mode")
 	}
@@ -52,6 +55,7 @@ func TestWindowsObservableModes(t *testing.T) {
 	assert.Equal(t, 0o666, info.Mode().Perm())
 	require.Equal(t, 0o444, info.Mode().Perm())
 	assert.NotEqual(t, 0o777, info.Mode().Perm())
+	assert.NotEqual(t, 0o555, info.Mode().Perm())
 	require.NotEqual(t, 0, info.Mode().Perm())
 	assert.Equal(t, fs.ModePerm, info.Mode().Perm())
 }

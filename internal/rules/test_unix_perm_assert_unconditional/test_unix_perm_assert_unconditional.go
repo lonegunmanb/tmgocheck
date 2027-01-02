@@ -3,10 +3,11 @@
 // can also run on Windows.
 //
 // On Windows, FileMode.Perm() can represent only the read-only attribute:
-// writable files report 0o666 and read-only files report 0o444. Assertions
-// against fine-grained POSIX modes such as 0o600 or 0o755 therefore fail on
-// Windows unless the test is guarded by a runtime.GOOS check or a Unix-only
-// build constraint.
+// writable files report 0o666, read-only files report 0o444, and read-only
+// directories report 0o555. Assertions against fine-grained POSIX modes such
+// as 0o600 or 0o755 can therefore fail or become vacuous on Windows, depending
+// on the comparison, unless the test is guarded by a runtime.GOOS check or a
+// Unix-only build constraint.
 package test_unix_perm_assert_unconditional
 
 import (
@@ -28,6 +29,7 @@ const (
 
 	permissionMask      = uint64(0o777)
 	windowsReadOnlyMode = uint64(0o444)
+	windowsReadOnlyDir  = uint64(0o555)
 	windowsWritableMode = uint64(0o666)
 )
 
@@ -39,19 +41,24 @@ var Analyzer = &analysis.Analyzer{
 	Doc: "test_unix_perm_assert_unconditional reports *_test.go comparisons (==, !=) and testify " +
 		"assertions (assert/require Equal, EqualValues, NotEqual, and *Assertions methods) that compare " +
 		"fs.FileMode.Perm() or permission-masked modes (mode & 0o777 / os.ModePerm) against fine-grained " +
-		"POSIX permission constants such as 0o600, 0o640, 0o700, 0o750, or 0o755; Windows only reports " +
-		"read-only (0o444) and writable (0o666) modes, so these assertions fail on Windows unless guarded " +
-		"by runtime.GOOS or a Unix-only build constraint; ignores Windows-observable modes " +
-		"(0, 0o444, 0o666, 0o777), runtime.GOOS-guarded code, generated files, non-test files, and " +
-		"Unix-only build-tagged or OS-suffixed files",
+		"POSIX permission constants such as 0o600, 0o640, 0o700, 0o750, or 0o755, including lossless " +
+		"integer conversions such as int(mode.Perm()); Windows reports read-only (0o444) and writable " +
+		"(0o666) files and read-only directories (0o555), so these assertions can fail or become vacuous " +
+		"on Windows unless guarded by runtime.GOOS or a Unix-only build constraint; ignores " +
+		"Windows-observable modes (0, 0o444, 0o555, 0o666, 0o777), runtime.GOOS-guarded code, generated " +
+		"files, non-test files, and Unix-only build-tagged or OS-suffixed files",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
 
 type checker struct {
-	pass     *analysis.Pass
-	reported map[token.Pos]bool
-	locals   map[types.Object]*localBinding
+	pass         *analysis.Pass
+	reported     map[token.Pos]bool
+	locals       map[types.Object]*localBinding
+	consts       map[types.Object]ast.Expr
+	reachable    map[ast.Node]bool
+	frames       []controlFrame
+	pendingLabel string
 }
 
 type assertTarget struct {
@@ -84,6 +91,7 @@ func run(pass *analysis.Pass) (any, error) {
 	c := &checker{
 		pass:     pass,
 		reported: make(map[token.Pos]bool),
+		consts:   collectConstBindings(pass),
 	}
 	insp.Preorder([]ast.Node{(*ast.File)(nil)}, func(node ast.Node) {
 		file, ok := node.(*ast.File)
@@ -118,34 +126,27 @@ func (c *checker) checkFile(file *ast.File) {
 	if file == nil {
 		return
 	}
-	var stack []ast.Node
+	c.computeWindowsReachability(file)
 	ast.Inspect(file, func(node ast.Node) bool {
-		if node == nil {
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
-			}
-			return true
-		}
-		stack = append(stack, node)
 		switch typed := node.(type) {
 		case *ast.BinaryExpr:
 			if typed != nil {
-				c.checkBinaryComparison(typed, stack)
+				c.checkBinaryComparison(typed)
 			}
 		case *ast.CallExpr:
 			if typed != nil {
-				c.checkAssertionCall(typed, stack)
+				c.checkAssertionCall(typed)
 			}
 		}
 		return true
 	})
 }
 
-func (c *checker) checkBinaryComparison(expr *ast.BinaryExpr, stack []ast.Node) {
+func (c *checker) checkBinaryComparison(expr *ast.BinaryExpr) {
 	if c == nil || expr == nil || (expr.Op != token.EQL && expr.Op != token.NEQ) || c.reported[expr.Pos()] {
 		return
 	}
-	if c.unreachableOnWindows(stack) {
+	if !c.reachable[expr] {
 		return
 	}
 	mode, ok := c.fineGrainedComparisonMode(expr.X, expr.Y)
@@ -155,7 +156,7 @@ func (c *checker) checkBinaryComparison(expr *ast.BinaryExpr, stack []ast.Node) 
 	c.report(expr.Pos(), mode)
 }
 
-func (c *checker) checkAssertionCall(call *ast.CallExpr, stack []ast.Node) {
+func (c *checker) checkAssertionCall(call *ast.CallExpr) {
 	if c == nil || call == nil || c.reported[call.Pos()] {
 		return
 	}
@@ -171,7 +172,7 @@ func (c *checker) checkAssertionCall(call *ast.CallExpr, stack []ast.Node) {
 	if !ok {
 		return
 	}
-	if c.unreachableOnWindows(stack) {
+	if !c.reachable[call] {
 		return
 	}
 	mode, ok := c.fineGrainedComparisonMode(expected, actual)
@@ -221,7 +222,13 @@ func (c *checker) classifyPermOperand(expr ast.Expr) permExprInfo {
 }
 
 func (c *checker) constantPermCallValue(expr ast.Expr) (uint64, bool) {
-	call, ok := unwrapParens(expr).(*ast.CallExpr)
+	expr = unwrapParens(expr)
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if operand, ok := c.losslessConversionOperand(call); ok {
+			return c.constantPermCallValue(operand)
+		}
+	}
+	call, ok := expr.(*ast.CallExpr)
 	if !ok || call == nil || c == nil || c.pass == nil || c.pass.TypesInfo == nil {
 		return 0, false
 	}
@@ -273,6 +280,9 @@ func (c *checker) isPermExpression(expr ast.Expr, depth int) bool {
 	}
 	switch typed := expr.(type) {
 	case *ast.CallExpr:
+		if operand, ok := c.losslessConversionOperand(typed); ok {
+			return c.isPermExpression(operand, depth+1)
+		}
 		return c.isFileModePermCall(typed)
 	case *ast.BinaryExpr:
 		if typed == nil || typed.Op != token.AND {
@@ -280,6 +290,34 @@ func (c *checker) isPermExpression(expr ast.Expr, depth int) bool {
 		}
 		return (c.isPermMask(typed.X) && c.isFileModeValue(typed.Y)) ||
 			(c.isPermMask(typed.Y) && c.isFileModeValue(typed.X))
+	default:
+		return false
+	}
+}
+
+func (c *checker) losslessConversionOperand(call *ast.CallExpr) (ast.Expr, bool) {
+	if call == nil || c == nil || c.pass == nil || c.pass.TypesInfo == nil || len(call.Args) != 1 {
+		return nil, false
+	}
+	funTV, ok := c.pass.TypesInfo.Types[unwrapParens(call.Fun)]
+	if !ok || !funTV.IsType() || !isLosslessPermissionIntType(funTV.Type) {
+		return nil, false
+	}
+	return call.Args[0], true
+}
+
+func isLosslessPermissionIntType(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	basic, ok := types.Unalias(typ).Underlying().(*types.Basic)
+	if !ok || basic == nil {
+		return false
+	}
+	switch basic.Kind() {
+	case types.Int16, types.Uint16, types.Int32, types.Uint32, types.Int64, types.Uint64,
+		types.Int, types.Uint, types.Uintptr:
+		return true
 	default:
 		return false
 	}
@@ -354,7 +392,7 @@ func isFineGrainedPOSIXMode(mode uint64) bool {
 		return false
 	}
 	switch mode {
-	case windowsReadOnlyMode, windowsWritableMode, permissionMask:
+	case windowsReadOnlyMode, windowsReadOnlyDir, windowsWritableMode, permissionMask:
 		return false
 	default:
 		return true
@@ -483,7 +521,7 @@ func (c *checker) report(pos token.Pos, mode uint64) {
 	c.pass.Report(analysis.Diagnostic{
 		Pos: pos,
 		Message: fmt.Sprintf(
-			"test asserts fine-grained Unix permission 0o%o unconditionally; Windows FileMode reports only 0o444 (read-only) or 0o666 (writable) for files and cannot represent this mode; guard the assertion with runtime.GOOS or a //go:build !windows constraint",
+			"test asserts fine-grained Unix permission 0o%o unconditionally; Windows FileMode reports only 0o444 (read-only) or 0o666 (writable) for files and 0o555 for read-only directories and cannot represent this mode; guard the assertion with runtime.GOOS or a //go:build !windows constraint",
 			mode,
 		),
 	})
